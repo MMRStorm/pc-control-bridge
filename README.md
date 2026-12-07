@@ -65,7 +65,7 @@ The script automatically creates a local `.venv`, installs dependencies, selects
 ### 3. Open the launch URL printed in the terminal
 ```text
 ========================================================================
-  PC Control Bridge v0.1.0  (Localhost Only)
+  PC Control Bridge v1.0.0  (Localhost Only)
   Open UI:      http://127.0.0.1:8765/?token=<random-session-token>
   Swagger Docs: http://127.0.0.1:8765/docs
   Emergency Kill Switch: Ctrl+Alt+F12  or  Pause key
@@ -79,13 +79,20 @@ Open the printed `Open UI` URL in your browser (or Antigravity's browser). The t
 
 Want **zero browser overhead** and direct native control inside **Google Antigravity**? PC Control Bridge ships as a full **Antigravity Plugin** with:
 
-- **Native MCP Tools** (`list_monitors`, `take_screenshot`, `mouse_move/click/drag/scroll`, `keyboard_type`, `keyboard_hotkey`, `safety_status`, `safety_pause`) — the AI model receives gridded screenshots as native `ImageContent` and executes actions in milliseconds without spawning Chrome.
-- **Interactive Side-Pane MCP App** (open from the side-pane **`+`** menu or left sidebar): live monitor preview, coordinate grid, Virtual Display badge, manual controls, live action log, and your prominent **Kill Switch** button.
-- **Human-Only Unlock (`visibility: ["app"]`)**: `app_resume_control` is hidden from the AI model — **only you** clicking inside the Antigravity side pane can arm control, while the agent can always pause itself (`safety_pause`).
+- **Native MCP Tools (v1.0.0)**:
+  - **5x–10x Token Savers**: Windows UI Automation (`inspect_ui_tree`, `click_ui_element`), **offline native Windows 10/11 OCR** (`find_text_on_screen`), zoomed crop screenshots (`take_screenshot(..., region=...)`), `wait_for_screen_change`, atomic `batch_actions`, and zero-token saved **Macros** (`list_macros`, `run_macro`).
+  - **Display & Window Control**: `list_monitors`, `list_windows`, `focus_window`, `move_window_to_monitor`, and `launch_app_on_monitor` (launches apps / `https://` / `steam://` URLs straight onto your Virtual Display).
+  - **Precision Input & Safety**: `mouse_move/click/drag/scroll`, `keyboard_type` (Unicode/AZERTY), `keyboard_hotkey` (with `hold_ms`), opt-in `clipboard_get`/`clipboard_set`, `safety_status`, and `safety_pause`.
+- **Interactive Side-Pane MCP App**: live monitor preview, coordinate grid, mini Virtual Display Control, Quick App Launcher + Window mover, Macro Recorder, **Monitor Lock**, **Privacy Shield** (blocks password managers from AI capture/input), **Click-Through Visual Overlay** (monitor border + click ripples), live action log with **Markdown/JSON audit export**, and your prominent **Kill Switch** button.
+- **Human-Only Unlock (`visibility: ["app"]`)**: `app_resume_control`, `app_update_safety_config`, `app_toggle_vdd`, and `app_recorder_action` are hidden from the AI model — **only you** clicking inside the side pane can arm control or change safety rules.
 
-### 1-Click Plugin Install
+### 1-Click Install (Antigravity, Claude Desktop, Cursor, Windsurf)
 ```powershell
-.\install-plugin.ps1
+.\install-plugin.ps1                 # Native Google Antigravity Plugin + Side-Pane App
+.\install-mcp.ps1 -Client claude     # Claude Desktop
+.\install-mcp.ps1 -Client cursor     # Cursor
+.\install-mcp.ps1 -Client windsurf   # Windsurf
+.\install-mcp.ps1 -Client all        # All supported MCP clients
 ```
 *(No Node.js required — a pre-built single-file `antigravity-plugin/ui/dist/app.html` bundle is included. Pass `-RebuildUI` if you modify the TypeScript UI.)*
 
@@ -151,14 +158,20 @@ Authenticate API calls using the session cookie or the `X-Session-Token: <token>
 | `POST` | `/api/actions/batch` | Execute up to 20 mouse/keyboard/wait actions atomically with per-step Kill Switch & Monitor Lock checks |
 | `POST` | `/api/keyboard/type` | Type arbitrary Unicode text (`AZERTY`/`QWERTY`/accents safe, optional `press_enter`) |
 | `POST` | `/api/keyboard/hotkey` | Send/hold special keys or shortcuts (e.g. `["ctrl", "c"]`, `["w"]`, `hold_ms=0..10000`) |
+| `GET` | `/api/ui/tree` | Inspect Windows UI Automation tree of a window (5x–10x fewer tokens than screenshots) |
+| `POST` | `/api/ui/click` | Locate a Windows UI element by name/AutomationId and click its exact center |
+| `POST` | `/api/ocr` | Offline native Windows 10/11 OCR (`Windows.Media.Ocr`) returning exact click coordinates |
+| `POST` | `/api/apps/launch` | Safely launch an app or `https://`/`steam://` URI and move its window to a target monitor |
+| `GET` / `POST` | `/api/macros` | List or save reusable zero-token action macros (plus `/api/macros/{name}/run` & recorder endpoints) |
 | `GET` | `/api/windows` | List visible top-level Windows apps (`hwnd`, `title`, `process_name`, `monitor_id`) |
 | `POST` | `/api/windows/focus` | Restore and focus a window by `hwnd` |
 | `POST` | `/api/windows/move` | Move an open window directly onto a target monitor (e.g. Virtual Display) |
 | `GET` / `POST` | `/api/clipboard` | Read/write Windows clipboard text (disabled by default — requires opt-in Safety toggle + armed control) |
 | `POST` | `/api/safety/pause` | Engage Kill Switch immediately (blocks all input with `HTTP 423 Locked`) |
 | `POST` | `/api/safety/resume` | Disengage Kill Switch and arm control |
-| `POST` | `/api/safety/config` | Toggle human mouse-takeover and corner `(0, 0)` failsafes |
+| `POST` | `/api/safety/config` | Toggle failsafes, Monitor Lock, Privacy Shield blocklist, Click-Through Visual Overlay, and opt-in clipboard |
 | `GET` | `/api/logs` | Retrieve recent live action log entries |
+| `GET` | `/api/logs/export` | Download the full action audit log as Markdown (`?format=markdown`) or JSON (`?format=json`) |
 | `GET` | `/api/events` | Server-Sent Events stream for real-time Kill Switch & action log updates |
 
 ---

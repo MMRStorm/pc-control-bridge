@@ -94,9 +94,13 @@
     toggleFailsafe: document.getElementById("toggle-failsafe"),
     toggleCornerFailsafe: document.getElementById("toggle-corner-failsafe"),
     toggleMonitorLock: document.getElementById("toggle-monitor-lock"),
+    toggleOverlay: document.getElementById("toggle-overlay"),
+    togglePrivacyShield: document.getElementById("toggle-privacy-shield"),
     toggleClipboard: document.getElementById("toggle-clipboard"),
     lockBadge: document.getElementById("lock-badge"),
     windowsDetails: document.getElementById("windows-details"),
+    launchAppInput: document.getElementById("launch-app-input"),
+    btnLaunchApp: document.getElementById("btn-launch-app"),
     btnRefreshWindows: document.getElementById("btn-refresh-windows"),
     windowsList: document.getElementById("windows-list"),
     actionLog: document.getElementById("action-log"),
@@ -183,6 +187,8 @@
     els.toggleFailsafe.checked = Boolean(safety.failsafe_enabled);
     els.toggleCornerFailsafe.checked = Boolean(safety.corner_failsafe_enabled);
     els.toggleClipboard.checked = Boolean(safety.clipboard_enabled);
+    if (els.toggleOverlay) els.toggleOverlay.checked = Boolean(safety.overlay_enabled);
+    if (els.togglePrivacyShield) els.togglePrivacyShield.checked = safety.privacy_shield_enabled !== false;
     const lockedId = safety.locked_monitor_id ?? null;
     els.toggleMonitorLock.checked = lockedId !== null;
     els.lockBadge.textContent = lockedId !== null ? `#${lockedId}` : "Off";
@@ -932,6 +938,38 @@
       body: JSON.stringify({ clipboard_enabled: els.toggleClipboard.checked }),
     }).catch(() => {});
   });
+  if (els.toggleOverlay) {
+    els.toggleOverlay.addEventListener("change", () => {
+      api("/api/safety/config", {
+        method: "POST",
+        body: JSON.stringify({ overlay_enabled: els.toggleOverlay.checked }),
+      }).catch(() => {});
+    });
+  }
+  if (els.togglePrivacyShield) {
+    els.togglePrivacyShield.addEventListener("change", () => {
+      api("/api/safety/config", {
+        method: "POST",
+        body: JSON.stringify({ privacy_shield_enabled: els.togglePrivacyShield.checked }),
+      }).catch(() => {});
+    });
+  }
+  if (els.btnLaunchApp && els.launchAppInput) {
+    els.btnLaunchApp.addEventListener("click", () => {
+      const target = els.launchAppInput.value.trim();
+      if (!target) return;
+      api("/api/apps/launch", {
+        method: "POST",
+        body: JSON.stringify({ target, monitor_id: state.selectedMonitorId, maximize: true }),
+      })
+        .then(() => {
+          els.launchAppInput.value = "";
+          showToast(`Launched "${target}" → #${state.selectedMonitorId}`);
+          refreshWindows();
+        })
+        .catch(() => {});
+    });
+  }
 
   async function refreshWindows() {
     try {

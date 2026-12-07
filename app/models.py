@@ -105,6 +105,9 @@ class SafetyStatus(BaseModel):
     corner_failsafe_enabled: bool
     locked_monitor_id: int | None = None
     clipboard_enabled: bool = False
+    privacy_shield_enabled: bool = True
+    blocked_apps: list[str] = Field(default_factory=list)
+    overlay_enabled: bool = False
     hotkeys_registered: list[str]
 
 
@@ -116,6 +119,13 @@ class SafetyConfigRequest(BaseModel):
         description="Set a 1-based monitor ID to lock all agent inputs to that monitor only; pass 0 to unlock.",
     )
     clipboard_enabled: bool | None = None
+    privacy_shield_enabled: bool | None = None
+    blocked_apps: list[str] | None = Field(
+        default=None,
+        max_length=50,
+        description="Case-insensitive substrings of process names or window titles protected from AI input and capture.",
+    )
+    overlay_enabled: bool | None = None
 
 
 class ActionLogEntry(BaseModel):
@@ -260,3 +270,109 @@ class BatchActionsResponse(BaseModel):
     ok: bool = True
     executed: int
     details: list[str]
+
+
+class UiElementInfo(BaseModel):
+    name: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    is_enabled: bool = True
+    monitor_id: int | None = None
+    x: int | None = None
+    y: int | None = None
+    width: int = 0
+    height: int = 0
+
+
+class UiTreeResponse(BaseModel):
+    window_hwnd: int = 0
+    window_title: str = ""
+    elements: list[UiElementInfo] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class UiClickRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120, description="Case-insensitive UI element name or AutomationId to match")
+    hwnd: int | None = Field(None, gt=0, description="Optional target window HWND (defaults to foreground window)")
+    control_type: str | None = Field(None, max_length=40, description="Optional UIA control type filter (e.g. Button, Edit, TabItem)")
+    button: Literal["left", "right", "middle"] = "left"
+    clicks: int = Field(1, ge=1, le=3)
+
+
+class OcrMatch(BaseModel):
+    text: str
+    x: int
+    y: int
+    width: int
+    height: int
+    center_x: int
+    center_y: int
+
+
+class OcrRequest(BaseModel):
+    monitor_id: int = Field(1, ge=1)
+    query: str | None = Field(None, max_length=160, description="Optional case-insensitive word or phrase to locate")
+    crop_x: int | None = Field(None, ge=0)
+    crop_y: int | None = Field(None, ge=0)
+    crop_w: int | None = Field(None, ge=32)
+    crop_h: int | None = Field(None, ge=32)
+    max_matches: int = Field(60, ge=1, le=200)
+
+
+class OcrResponse(BaseModel):
+    monitor_id: int
+    language: str = ""
+    query: str = ""
+    full_text: str = ""
+    matches: list[OcrMatch] = Field(default_factory=list)
+
+
+class LaunchAppRequest(BaseModel):
+    target: str = Field(
+        ...,
+        min_length=1,
+        max_length=500,
+        description="Safe app name, .exe/.lnk path, or https:///http:///steam:// URI to launch",
+    )
+    monitor_id: int = Field(1, ge=1, description="Target 1-based monitor ID to move the launched window onto")
+    maximize: bool = Field(True, description="Maximize the launched window on the target monitor")
+    timeout_s: float = Field(10.0, ge=1.0, le=25.0)
+
+
+class LaunchAppResponse(BaseModel):
+    ok: bool = True
+    target: str
+    monitor_id: int
+    hwnd: int | None = None
+    window_title: str = ""
+    moved: bool = False
+    details: str = ""
+
+
+class MacroDefinition(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    description: str = Field("", max_length=240)
+    default_monitor_id: int = Field(1, ge=1)
+    steps: list[BatchStep] = Field(..., min_length=1, max_length=20)
+    created_at: str = ""
+
+
+class MacroSaveRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    description: str = Field("", max_length=240)
+    default_monitor_id: int = Field(1, ge=1)
+    steps: list[BatchStep] = Field(..., min_length=1, max_length=20)
+
+
+class MacroRunRequest(BaseModel):
+    monitor_id: int | None = Field(None, ge=1, description="Optional monitor override for running this macro")
+
+
+class RecorderStatus(BaseModel):
+    recording: bool = False
+    recorded_steps: list[BatchStep] = Field(default_factory=list)
+
+
+class MacrosResponse(BaseModel):
+    macros: list[MacroDefinition] = Field(default_factory=list)
+    recorder: RecorderStatus = Field(default_factory=RecorderStatus)

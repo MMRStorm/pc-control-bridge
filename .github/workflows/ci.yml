@@ -37,7 +37,7 @@ jobs:
       - name: Validate PowerShell scripts syntax
         shell: pwsh
         run: |
-          foreach ($file in @('start.ps1', 'install-plugin.ps1', 'uninstall-plugin.ps1', 'scripts/vdd.ps1')) {
+          foreach ($file in @('start.ps1', 'install-plugin.ps1', 'install-mcp.ps1', 'uninstall-plugin.ps1', 'scripts/vdd.ps1')) {
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors) | Out-Null
             if ($errors.Count -gt 0) {

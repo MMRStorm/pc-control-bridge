@@ -321,11 +321,15 @@
         </details>
       </section>
 
-      <!-- Windows Mover Card -->
+      <!-- Windows Mover & Quick App Launcher Card -->
       <section class="card card-compact">
         <details class="sub-details sub-details-plain" id="windows-details">
-          <summary>Windows → Send to Selected Screen</summary>
+          <summary>Windows &amp; Quick App Launcher</summary>
           <div class="details-body">
+            <div class="inline-form">
+              <input id="launch-app-input" type="text" class="input" placeholder="App or URL (notepad, steam://..., https://...)" />
+              <button id="btn-launch-app" type="button" class="btn btn-primary btn-xs">Launch</button>
+            </div>
             <button id="btn-refresh-windows" type="button" class="btn btn-secondary btn-xs">↻ Refresh Open Windows</button>
             <div id="windows-list" class="log-list win-list-web"></div>
           </div>
@@ -342,6 +346,14 @@
           <label class="switch-row" for="toggle-monitor-lock">
             <span>Lock agent to selected monitor <code id="lock-badge">Off</code></span>
             <input id="toggle-monitor-lock" type="checkbox" />
+          </label>
+          <label class="switch-row" for="toggle-overlay">
+            <span>Click-through Visual Overlay</span>
+            <input id="toggle-overlay" type="checkbox" />
+          </label>
+          <label class="switch-row" for="toggle-privacy-shield">
+            <span>Privacy Shield (password managers)</span>
+            <input id="toggle-privacy-shield" type="checkbox" checked />
           </label>
           <label class="switch-row" for="toggle-clipboard">
             <span>Allow opt-in clipboard read/write</span>
@@ -362,7 +374,10 @@
       <section class="card log-card">
         <div class="card-header">
           <h2>Live Action Log</h2>
-          <button id="clear-logs-btn" type="button" class="btn btn-ghost btn-xs">Clear</button>
+          <div class="row-actions">
+            <a href="/api/logs/export?format=markdown" class="btn btn-ghost btn-xs" target="_blank" rel="noopener">Export MD</a>
+            <button id="clear-logs-btn" type="button" class="btn btn-ghost btn-xs">Clear</button>
+          </div>
         </div>
         <div id="action-log" data-testid="action-log" class="log-list" aria-live="polite"></div>
       </section>

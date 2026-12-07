@@ -46,12 +46,18 @@ from app.capture import (
     monitor_to_virtual,
 )
 from app.input_win32 import InputAbortedError, Win32InputController
-from app.models import BatchStep
+from app.macros import MacroStore
+from app.models import BatchStep, MacroSaveRequest
+from app.overlay import VisualOverlay
 from app.safety import ControlPausedError, SafetyController
+from app.uia_ocr import inspect_ui_tree, ocr_image_bytes
 from app.vdd import get_vdd_status, set_vdd_enabled, set_virtual_monitor_resolution
 from app.windows_win32 import (
     focus_window,
     get_clipboard_text,
+    get_foreground_window_info,
+    get_visible_windows_on_monitor,
+    launch_app_on_monitor,
     list_windows,
     move_window_to_monitor,
     set_clipboard_text,
@@ -220,6 +226,112 @@ def _build_tool_definitions() -> list[types.Tool]:
                             "additionalProperties": False,
                         },
                     },
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="inspect_ui_tree",
+            title="Inspect Windows UI Automation Tree",
+            description=(
+                "Inspect interactive UI elements (buttons, inputs, tabs, menus, coordinates) of the active "
+                "or specified window via Windows UI Automation. Uses 5-10x fewer tokens than a screenshot!"
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "hwnd": {"type": "integer", "minimum": 1, "description": "Optional window HWND from list_windows (defaults to foreground window)."},
+                    "query": {"type": "string", "maxLength": 120, "description": "Optional case-insensitive filter on element name or AutomationId."},
+                    "max_depth": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+                    "max_elements": {"type": "integer", "minimum": 1, "maximum": 200, "default": 80},
+                    "interactive_only": {"type": "boolean", "default": True},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="click_ui_element",
+            title="Click Windows UI Element by Name",
+            description=(
+                "Find a UI element by its accessible name or AutomationId using Windows UI Automation "
+                "and click its exact center (zero screenshot needed). Requires control to be armed."
+            ),
+            inputSchema={
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "hwnd": {"type": "integer", "minimum": 1},
+                    "control_type": {"type": "string", "maxLength": 40, "description": "Optional filter (e.g. Button, Edit, TabItem, MenuItem)."},
+                    "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                    "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="find_text_on_screen",
+            title="Offline Native Windows OCR Text Search",
+            description=(
+                "Run offline Windows 10/11 native OCR on a monitor or cropped region to locate text and "
+                "return exact monitor-local click coordinates (center_x, center_y) without returning an image."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "monitor_id": {"type": "integer", "minimum": 1, "default": 1},
+                    "query": {"type": "string", "maxLength": 160, "description": "Optional word or multi-word phrase to search for (case-insensitive)."},
+                    "region": {
+                        "type": "object",
+                        "required": ["x", "y", "width", "height"],
+                        "properties": {
+                            "x": {"type": "integer", "minimum": 0},
+                            "y": {"type": "integer", "minimum": 0},
+                            "width": {"type": "integer", "minimum": 32},
+                            "height": {"type": "integer", "minimum": 32},
+                        },
+                        "additionalProperties": False,
+                    },
+                    "max_matches": {"type": "integer", "minimum": 1, "maximum": 200, "default": 60},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="launch_app_on_monitor",
+            title="Launch App or URL Directly on Target Monitor",
+            description=(
+                "Safely launch a Windows app, .exe/.lnk shortcut, or https:///steam:// URL, wait for its window, "
+                "and automatically move + maximize it onto the chosen monitor (e.g. your Virtual Display)."
+            ),
+            inputSchema={
+                "type": "object",
+                "required": ["target"],
+                "properties": {
+                    "target": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "monitor_id": {"type": "integer", "minimum": 1, "default": 1},
+                    "maximize": {"type": "boolean", "default": True},
+                    "timeout_s": {"type": "number", "minimum": 1.0, "maximum": 25.0, "default": 10.0},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="list_macros",
+            title="List Saved Zero-Token Macros",
+            description="List all saved reusable action macros (replayable with run_macro using zero vision tokens).",
+            inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
+        ),
+        types.Tool(
+            name="run_macro",
+            title="Replay Saved Macro",
+            description="Replay a saved macro by name with zero vision tokens (checks Kill Switch & Monitor Lock before every step).",
+            inputSchema={
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "monitor_id": {"type": "integer", "minimum": 1},
                 },
                 "additionalProperties": False,
             },
@@ -427,8 +539,8 @@ def _build_tool_definitions() -> list[types.Tool]:
         ),
         types.Tool(
             name="app_update_safety_config",
-            title="Update Safety, Monitor Lock & Clipboard Settings (UI Only)",
-            description="Toggle failsafes, Monitor Lock sandbox (locked_monitor_id; 0=unlock), and opt-in clipboard access from the side-pane UI.",
+            title="Update Safety, Monitor Lock, Privacy Shield, Overlay & Clipboard (UI Only)",
+            description="Toggle failsafes, Monitor Lock, Privacy Shield blocklist, click-through screen overlay, and opt-in clipboard from the side-pane UI.",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -436,6 +548,40 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "corner_failsafe_enabled": {"type": "boolean"},
                     "locked_monitor_id": {"type": "integer", "minimum": 0},
                     "clipboard_enabled": {"type": "boolean"},
+                    "privacy_shield_enabled": {"type": "boolean"},
+                    "blocked_apps": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
+                    "overlay_enabled": {"type": "boolean"},
+                    "overlay_monitor_id": {"type": "integer", "minimum": 1},
+                },
+                "additionalProperties": False,
+            },
+            _meta=APP_ONLY_META,
+        ),
+        types.Tool(
+            name="app_recorder_action",
+            title="Macro Recorder & Presets Control (UI Only)",
+            description="Start/stop/clear/save/delete/run recorded macros from the side-pane UI.",
+            inputSchema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {"type": "string", "enum": ["start", "stop", "clear", "save", "delete", "run"]},
+                    "name": {"type": "string", "maxLength": 80},
+                    "description": {"type": "string", "maxLength": 240},
+                    "monitor_id": {"type": "integer", "minimum": 1},
+                },
+                "additionalProperties": False,
+            },
+            _meta=APP_ONLY_META,
+        ),
+        types.Tool(
+            name="app_export_logs",
+            title="Export Action Audit Log (UI Only)",
+            description="Export the live action audit log in Markdown or JSON format for the user.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "format": {"type": "string", "enum": ["markdown", "json"], "default": "markdown"}
                 },
                 "additionalProperties": False,
             },
@@ -507,6 +653,8 @@ class PCControlBridgeMCP:
         capture_service: ScreenCaptureService | None = None,
         input_controller: Win32InputController | None = None,
         safety_controller: SafetyController | None = None,
+        macro_store: MacroStore | None = None,
+        overlay_controller: VisualOverlay | None = None,
         app_html_path: Path | None = None,
         enable_background_watchers: bool = True,
     ) -> None:
@@ -518,6 +666,8 @@ class PCControlBridgeMCP:
             corner_failsafe_enabled=_parse_bool_env("PCB_CORNER_FAILSAFE_ENABLED", True),
             enable_background_watchers=enable_background_watchers,
         )
+        self.macros = macro_store or MacroStore()
+        self.overlay = overlay_controller or VisualOverlay(allow_win32_window=enable_background_watchers)
         self.app_html_path = app_html_path or _default_app_html_path()
         self.selected_monitor_id: int = 1
         self._vdd_cache: dict[str, Any] | None = None
@@ -527,7 +677,57 @@ class PCControlBridgeMCP:
         self.safety.start(loop=loop)
 
     def stop(self) -> None:
+        self.overlay.stop()
         self.safety.stop()
+
+    def _sync_overlay(self, monitor_id: int | None = None) -> None:
+        st = self.safety.get_status()
+        target_id = monitor_id or st.locked_monitor_id or self.selected_monitor_id
+        mon = None
+        try:
+            mons = self.capture.list_monitors()
+            mon = next((m for m in mons if m.id == target_id), None)
+            if mon is None and mons:
+                mon = mons[0]
+        except Exception:
+            mon = None
+        self.overlay.set_enabled(st.overlay_enabled, monitor=mon, paused=st.paused)
+
+    def _check_privacy_shield_input(self, monitor_id: int | None, action: str) -> None:
+        st = self.safety.get_status()
+        if not st.privacy_shield_enabled:
+            return
+        try:
+            mons = self.capture.list_monitors()
+            fg = get_foreground_window_info(mons)
+        except Exception:
+            return
+        if fg is not None:
+            self.safety.assert_window_not_shielded(
+                fg.process_name,
+                fg.title,
+                category="safety",
+                action=action,
+                monitor_id=monitor_id,
+            )
+
+    def _check_privacy_shield_monitor(self, monitor_id: int, action: str) -> None:
+        st = self.safety.get_status()
+        if not st.privacy_shield_enabled:
+            return
+        try:
+            mons = self.capture.list_monitors()
+            vis = get_visible_windows_on_monitor(mons, monitor_id)
+        except Exception:
+            return
+        for win in vis:
+            self.safety.assert_window_not_shielded(
+                win.process_name,
+                win.title,
+                category="safety",
+                action=action,
+                monitor_id=monitor_id,
+            )
 
     def read_app_html(self) -> str:
         if self.app_html_path.exists():
@@ -566,6 +766,8 @@ class PCControlBridgeMCP:
             "virtual_desktop": get_virtual_desktop_bounds(),
             "vdd": self._get_vdd_cached(monitors, force=refresh_vdd),
             "safety": self.safety.get_status().model_dump(),
+            "macros": [m.model_dump() for m in self.macros.list_macros()],
+            "recorder": self.macros.get_recorder_status().model_dump(),
             "cursor": {"x": cx, "y": cy},
             "logs": [entry.model_dump() for entry in self.safety.get_logs(limit=80)],
         }
@@ -625,6 +827,7 @@ class PCControlBridgeMCP:
                 )
 
             def _grab() -> tuple[bytes, str, Any, bool]:
+                self._check_privacy_shield_monitor(monitor_id, "screenshot")
                 mon = self.capture.get_monitor(monitor_id)
                 kwargs: dict[str, Any] = {
                     "monitor_id": monitor_id,
@@ -644,6 +847,8 @@ class PCControlBridgeMCP:
 
             try:
                 raw_bytes, mime_type, mon, unavailable = await asyncio.to_thread(_grab)
+            except ControlPausedError as exc:
+                return self._error_result(f"PRIVACY SHIELD: {exc}")
             except (KeyError, ValueError) as exc:
                 return self._error_result(str(exc))
 
@@ -736,6 +941,8 @@ class PCControlBridgeMCP:
                     capture=self.capture,
                     win_input=self.win_input,
                     safety=self.safety,
+                    on_click=self.overlay.notify_click,
+                    privacy_check=self._check_privacy_shield_input,
                 )
             except (ControlPausedError, InputAbortedError) as exc:
                 return self._error_result(f"PAUSED: {exc}")
@@ -745,6 +952,211 @@ class PCControlBridgeMCP:
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=f"Executed {len(executed_details)} batch step(s): " + " -> ".join(executed_details))],
                 structuredContent={"ok": True, "executed": len(executed_details), "details": executed_details},
+                isError=False,
+            )
+
+        if name == "inspect_ui_tree":
+            hwnd = int(args["hwnd"]) if args.get("hwnd") else None
+            query = args.get("query")
+            max_depth = int(args.get("max_depth", 5))
+            max_elements = int(args.get("max_elements", 80))
+            interactive_only = bool(args.get("interactive_only", True))
+            try:
+                monitors = await asyncio.to_thread(self.capture.list_monitors)
+                tree = await asyncio.to_thread(
+                    inspect_ui_tree,
+                    monitors,
+                    hwnd=hwnd,
+                    query=query,
+                    max_depth=max_depth,
+                    max_elements=max_elements,
+                    interactive_only=interactive_only,
+                )
+            except RuntimeError as exc:
+                return self._error_result(str(exc))
+            data = tree.model_dump()
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=json.dumps(data, indent=2))],
+                structuredContent=data,
+                isError=False,
+            )
+
+        if name == "click_ui_element":
+            target_name = str(args["name"])
+            hwnd = int(args["hwnd"]) if args.get("hwnd") else None
+            control_type = args.get("control_type")
+            button = str(args.get("button", "left"))
+            clicks = int(args.get("clicks", 1))
+            try:
+                monitors = await asyncio.to_thread(self.capture.list_monitors)
+                tree = await asyncio.to_thread(
+                    inspect_ui_tree,
+                    monitors,
+                    hwnd=hwnd,
+                    query=target_name,
+                    max_depth=6,
+                    max_elements=40,
+                    interactive_only=False,
+                )
+            except RuntimeError as exc:
+                return self._error_result(str(exc))
+
+            candidates = [
+                el for el in tree.elements
+                if el.monitor_id is not None and el.x is not None and el.y is not None
+                and (not control_type or el.control_type.lower() == str(control_type).lower())
+            ]
+            if not candidates:
+                return self._error_result(f"No UI element matching '{target_name}' found.")
+            needle = target_name.strip().lower()
+            candidates.sort(key=lambda e: (0 if e.name.lower() == needle else 1, 0 if e.is_enabled else 1))
+            el = candidates[0]
+            try:
+                abs_x, abs_y = self._resolve_target(int(el.monitor_id), int(el.x), int(el.y))
+            except (KeyError, ValueError) as exc:
+                return self._error_result(str(exc))
+
+            details = f"Click UI [{el.control_type}] '{el.name}' at ({el.x}, {el.y}) on monitor {el.monitor_id}"
+
+            def _exec_ui_click() -> None:
+                with self.safety.input_lock:
+                    self.safety.assert_allowed("mouse", "ui_click", details, monitor_id=el.monitor_id)
+                    self._check_privacy_shield_input(el.monitor_id, "ui_click")
+                    self.safety.mark_action_start()
+                    try:
+                        self.overlay.notify_click(abs_x, abs_y)
+                        self.win_input.click(
+                            abs_x,
+                            abs_y,
+                            button=button,
+                            clicks=clicks,
+                            abort_check=lambda: self.safety.assert_not_aborted(),
+                        )
+                    finally:
+                        self.safety.mark_action_end((abs_x, abs_y))
+                    self.safety.record_log(category="mouse", action="ui_click", details=details, monitor_id=el.monitor_id)
+
+            try:
+                await asyncio.to_thread(_exec_ui_click)
+            except (ControlPausedError, InputAbortedError) as exc:
+                return self._error_result(f"PAUSED: {exc}")
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=details)],
+                structuredContent={"ok": True, "element": el.model_dump(), "details": details},
+                isError=False,
+            )
+
+        if name == "find_text_on_screen":
+            monitor_id = int(args.get("monitor_id", self.selected_monitor_id))
+            query = args.get("query")
+            max_matches = int(args.get("max_matches", 60))
+            region_arg = args.get("region")
+            region: tuple[int, int, int, int] | None = None
+            offset_x, offset_y = 0, 0
+            if isinstance(region_arg, dict):
+                region = (
+                    int(region_arg["x"]),
+                    int(region_arg["y"]),
+                    int(region_arg["width"]),
+                    int(region_arg["height"]),
+                )
+                offset_x, offset_y = region[0], region[1]
+
+            try:
+                await asyncio.to_thread(self._check_privacy_shield_monitor, monitor_id, "ocr")
+                kwargs = {"monitor_id": monitor_id, "fmt": "png", "grid": False, "max_width": None}
+                if region is not None:
+                    kwargs["region"] = region
+                raw_bytes, _ctype, _mon = await asyncio.to_thread(self.capture.capture_bytes, **kwargs)
+                ocr_res = await asyncio.to_thread(
+                    ocr_image_bytes,
+                    raw_bytes,
+                    monitor_id=monitor_id,
+                    query=query,
+                    offset_x=offset_x,
+                    offset_y=offset_y,
+                    max_matches=max_matches,
+                )
+            except ControlPausedError as exc:
+                return self._error_result(f"PRIVACY SHIELD: {exc}")
+            except (KeyError, ValueError, RuntimeError) as exc:
+                return self._error_result(str(exc))
+
+            data = ocr_res.model_dump()
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=json.dumps(data, indent=2))],
+                structuredContent=data,
+                isError=False,
+            )
+
+        if name == "launch_app_on_monitor":
+            target = str(args["target"])
+            monitor_id = int(args.get("monitor_id", self.selected_monitor_id))
+            maximize = bool(args.get("maximize", True))
+            timeout_s = float(args.get("timeout_s", 10.0))
+            details = f"Launch '{target}' on monitor {monitor_id}"
+            try:
+                self.safety.assert_allowed("system", "launch_app", details, monitor_id=monitor_id)
+                self.safety.assert_window_not_shielded(target, target, category="system", action="launch_app", monitor_id=monitor_id)
+                monitors = await asyncio.to_thread(self.capture.list_monitors)
+                mon = await asyncio.to_thread(self.capture.get_monitor, monitor_id)
+                res = await asyncio.to_thread(
+                    launch_app_on_monitor,
+                    target,
+                    mon,
+                    monitors,
+                    maximize=maximize,
+                    timeout_s=timeout_s,
+                    abort_check=lambda: self.safety.assert_not_aborted(),
+                )
+            except (ControlPausedError, InputAbortedError) as exc:
+                return self._error_result(f"PAUSED: {exc}")
+            except (KeyError, ValueError, RuntimeError) as exc:
+                return self._error_result(str(exc))
+            self.safety.record_log(category="system", action="launch_app", details=res.details, monitor_id=monitor_id)
+            data = res.model_dump()
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=res.details)],
+                structuredContent=data,
+                isError=False,
+            )
+
+        if name == "list_macros":
+            macros_list = [m.model_dump() for m in self.macros.list_macros()]
+            data = {"macros": macros_list}
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=json.dumps(data, indent=2))],
+                structuredContent=data,
+                isError=False,
+            )
+
+        if name == "run_macro":
+            macro_name = str(args["name"])
+            try:
+                macro = self.macros.get_macro(macro_name)
+            except KeyError as exc:
+                return self._error_result(str(exc))
+            mon_id = int(args["monitor_id"]) if args.get("monitor_id") else macro.default_monitor_id
+            try:
+                executed_details = await asyncio.to_thread(
+                    execute_batch_steps,
+                    steps=macro.steps,
+                    default_monitor_id=mon_id,
+                    capture=self.capture,
+                    win_input=self.win_input,
+                    safety=self.safety,
+                    on_click=self.overlay.notify_click,
+                    privacy_check=self._check_privacy_shield_input,
+                )
+            except (ControlPausedError, InputAbortedError) as exc:
+                return self._error_result(f"PAUSED: {exc}")
+            except (KeyError, ValueError) as exc:
+                return self._error_result(str(exc))
+            msg = f"Ran macro '{macro.name}' ({len(executed_details)} step(s)): " + " -> ".join(executed_details)
+            self.safety.record_log(category="system", action="macro_run", details=msg, monitor_id=mon_id)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=msg)],
+                structuredContent={"ok": True, "macro": macro.name, "executed": len(executed_details), "details": executed_details},
                 isError=False,
             )
 
@@ -873,8 +1285,10 @@ class PCControlBridgeMCP:
             def _exec() -> None:
                 with self.safety.input_lock:
                     self.safety.assert_allowed("mouse", "click", details, monitor_id=monitor_id)
+                    self._check_privacy_shield_input(monitor_id, "click")
                     self.safety.mark_action_start()
                     try:
+                        self.overlay.notify_click(abs_x, abs_y)
                         self.win_input.click(
                             abs_x,
                             abs_y,
@@ -885,6 +1299,9 @@ class PCControlBridgeMCP:
                         )
                     finally:
                         self.safety.mark_action_end((abs_x, abs_y))
+                    self.macros.record_step(
+                        BatchStep(type="click", monitor_id=monitor_id, x=x, y=y, button=button, clicks=clicks, hold_ms=hold_ms)
+                    )
                     self.safety.record_log(category="mouse", action="click", details=details, monitor_id=monitor_id)
 
             try:
@@ -1003,6 +1420,7 @@ class PCControlBridgeMCP:
             def _exec() -> None:
                 with self.safety.input_lock:
                     self.safety.assert_allowed("keyboard", "type", details)
+                    self._check_privacy_shield_input(None, "type")
                     self.safety.mark_action_start()
                     try:
                         self.win_input.type_text(
@@ -1013,6 +1431,7 @@ class PCControlBridgeMCP:
                         )
                     finally:
                         self.safety.mark_action_end(None)
+                    self.macros.record_step(BatchStep(type="type", text=text, interval_ms=interval_ms, press_enter=press_enter))
                     self.safety.record_log(category="keyboard", action="type", details=details)
 
             try:
@@ -1035,6 +1454,7 @@ class PCControlBridgeMCP:
             def _exec() -> None:
                 with self.safety.input_lock:
                     self.safety.assert_allowed("keyboard", "hotkey", details)
+                    self._check_privacy_shield_input(None, "hotkey")
                     self.safety.mark_action_start()
                     try:
                         self.win_input.hotkey(
@@ -1044,6 +1464,7 @@ class PCControlBridgeMCP:
                         )
                     finally:
                         self.safety.mark_action_end(None)
+                    self.macros.record_step(BatchStep(type="hotkey", keys=list(keys), hold_ms=hold_ms))
                     self.safety.record_log(category="keyboard", action="hotkey", details=details)
 
             try:
@@ -1075,6 +1496,7 @@ class PCControlBridgeMCP:
         if name == "safety_pause":
             reason = str(args.get("reason", "Paused by agent"))
             st = self.safety.pause(reason=reason).model_dump()
+            self._sync_overlay()
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=f"Control PAUSED: {reason}")],
                 structuredContent={"safety": st},
@@ -1084,6 +1506,7 @@ class PCControlBridgeMCP:
         # ── App-Only Tools (Human UI ONLY) ──────────────────────────────────
         if name == "app_resume_control":
             st = self.safety.resume().model_dump()
+            self._sync_overlay()
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text="Control ACTIVE — armed by user")],
                 structuredContent={"safety": st},
@@ -1096,10 +1519,86 @@ class PCControlBridgeMCP:
                 corner_failsafe_enabled=args.get("corner_failsafe_enabled"),
                 locked_monitor_id=args.get("locked_monitor_id"),
                 clipboard_enabled=args.get("clipboard_enabled"),
+                privacy_shield_enabled=args.get("privacy_shield_enabled"),
+                blocked_apps=args.get("blocked_apps"),
+                overlay_enabled=args.get("overlay_enabled"),
             ).model_dump()
+            self._sync_overlay(args.get("overlay_monitor_id"))
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text="Safety config updated")],
                 structuredContent={"safety": st},
+                isError=False,
+            )
+
+        if name == "app_recorder_action":
+            act = str(args["action"])
+            mon_id = int(args.get("monitor_id", self.selected_monitor_id))
+            if act == "start":
+                rec = self.macros.start_recording(clear=True).model_dump()
+                msg = "Macro recording started"
+            elif act == "stop":
+                rec = self.macros.stop_recording().model_dump()
+                msg = f"Macro recording stopped ({len(rec['recorded_steps'])} steps)"
+            elif act == "clear":
+                rec = self.macros.clear_recording().model_dump()
+                msg = "Recorded steps cleared"
+            elif act == "save":
+                macro_name = str(args.get("name", "")).strip()
+                st_rec = self.macros.get_recorder_status()
+                if not macro_name:
+                    return self._error_result("Provide a macro name to save.")
+                if not st_rec.recorded_steps:
+                    return self._error_result("No recorded steps to save yet.")
+                saved = self.macros.save_macro(
+                    MacroSaveRequest(
+                        name=macro_name,
+                        description=str(args.get("description", "")),
+                        default_monitor_id=mon_id,
+                        steps=st_rec.recorded_steps,
+                    )
+                )
+                self.macros.stop_recording()
+                self.safety.record_log(category="system", action="macro_saved", details=f"Saved macro '{saved.name}' ({len(saved.steps)} steps)")
+                msg = f"Saved macro '{saved.name}'"
+            elif act == "delete":
+                macro_name = str(args.get("name", "")).strip()
+                if not self.macros.delete_macro(macro_name):
+                    return self._error_result(f"Macro '{macro_name}' not found.")
+                msg = f"Deleted macro '{macro_name}'"
+            elif act == "run":
+                macro_name = str(args.get("name", "")).strip()
+                try:
+                    macro = self.macros.get_macro(macro_name)
+                    executed = await asyncio.to_thread(
+                        execute_batch_steps,
+                        steps=macro.steps,
+                        default_monitor_id=mon_id,
+                        capture=self.capture,
+                        win_input=self.win_input,
+                        safety=self.safety,
+                        on_click=self.overlay.notify_click,
+                        privacy_check=self._check_privacy_shield_input,
+                    )
+                except (KeyError, ControlPausedError, InputAbortedError, ValueError) as exc:
+                    return self._error_result(str(exc))
+                msg = f"Ran macro '{macro.name}' ({len(executed)} steps)"
+                self.safety.record_log(category="system", action="macro_run", details=msg, monitor_id=mon_id)
+            else:
+                return self._error_result(f"Unsupported recorder action: {act}")
+
+            snap = await asyncio.to_thread(self._build_panel_snapshot, mon_id, refresh_vdd=False)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=msg)],
+                structuredContent=snap,
+                isError=False,
+            )
+
+        if name == "app_export_logs":
+            fmt = "json" if str(args.get("format", "markdown")) == "json" else "markdown"
+            exported = self.safety.export_logs(fmt)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=exported)],
+                structuredContent={"format": fmt, "content": exported},
                 isError=False,
             )
 

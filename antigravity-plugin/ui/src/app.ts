@@ -24,7 +24,22 @@ interface SafetyStatus {
   corner_failsafe_enabled: boolean;
   locked_monitor_id?: number | null;
   clipboard_enabled?: boolean;
+  privacy_shield_enabled?: boolean;
+  blocked_apps?: string[];
+  overlay_enabled?: boolean;
   hotkeys_registered: string[];
+}
+
+interface MacroItem {
+  name: string;
+  description: string;
+  default_monitor_id: number;
+  steps: unknown[];
+}
+
+interface RecorderState {
+  recording: boolean;
+  recorded_steps: unknown[];
 }
 
 interface WindowItem {
@@ -62,12 +77,16 @@ interface PanelSnapshot {
     virtual_resolutions?: string[];
   };
   safety?: SafetyStatus;
+  macros?: MacroItem[];
+  recorder?: RecorderState;
   cursor?: { x: number; y: number };
   logs?: LogEntry[];
   frame_jpeg_b64?: string;
+  content?: string;
+  format?: string;
 }
 
-const app = new App({ name: "PC Control Bridge", version: "0.2.0" }, {});
+const app = new App({ name: "PC Control Bridge", version: "1.0.0" }, {});
 
 const state = {
   monitors: [] as MonitorInfo[],
@@ -79,8 +98,13 @@ const state = {
     corner_failsafe_enabled: true,
     locked_monitor_id: null as number | null,
     clipboard_enabled: false,
+    privacy_shield_enabled: true,
+    blocked_apps: [] as string[],
+    overlay_enabled: false,
     hotkeys_registered: [] as string[],
   },
+  macros: [] as MacroItem[],
+  recorder: { recording: false, recorded_steps: [] as unknown[] },
   cursor: null as { x: number; y: number } | null,
   hover: null as { x: number; y: number } | null,
   showGrid: true,
@@ -130,12 +154,26 @@ const els = {
   toggleFailsafe: $<HTMLInputElement>("toggle-failsafe"),
   toggleCorner: $<HTMLInputElement>("toggle-corner"),
   toggleMonitorLock: $<HTMLInputElement>("toggle-monitor-lock"),
+  toggleOverlay: $<HTMLInputElement>("toggle-overlay"),
+  togglePrivacyShield: $<HTMLInputElement>("toggle-privacy-shield"),
+  inBlockedApps: $<HTMLInputElement>("in-blocked-apps"),
+  btnSaveBlocklist: $<HTMLButtonElement>("btn-save-blocklist"),
   toggleClipboard: $<HTMLInputElement>("toggle-clipboard"),
   lockBadge: $<HTMLElement>("lock-badge"),
   windowsCard: $<HTMLDetailsElement>("windows-card"),
+  inLaunchTarget: $<HTMLInputElement>("in-launch-target"),
+  btnLaunchApp: $<HTMLButtonElement>("btn-launch-app"),
+  launchTargetId: $<HTMLSpanElement>("launch-target-id"),
   btnRefreshWindows: $<HTMLButtonElement>("btn-refresh-windows"),
   winTargetId: $<HTMLSpanElement>("win-target-id"),
   windowsList: $<HTMLDivElement>("windows-list"),
+  recBadge: $<HTMLElement>("rec-badge"),
+  btnRecToggle: $<HTMLButtonElement>("btn-rec-toggle"),
+  btnRecClear: $<HTMLButtonElement>("btn-rec-clear"),
+  recCount: $<HTMLSpanElement>("rec-count"),
+  inMacroName: $<HTMLInputElement>("in-macro-name"),
+  btnMacroSave: $<HTMLButtonElement>("btn-macro-save"),
+  macrosList: $<HTMLDivElement>("macros-list"),
   hotkeysInfo: $<HTMLDivElement>("hotkeys-info"),
   vddDevName: $<HTMLSpanElement>("vdd-dev-name"),
   btnVddToggle: $<HTMLButtonElement>("btn-vdd-toggle"),
@@ -143,6 +181,8 @@ const els = {
   vddResSelect: $<HTMLSelectElement>("vdd-res-select"),
   btnVddRes: $<HTMLButtonElement>("btn-vdd-res"),
   logList: $<HTMLDivElement>("log-list"),
+  exportMdBtn: $<HTMLButtonElement>("export-md-btn"),
+  exportJsonBtn: $<HTMLButtonElement>("export-json-btn"),
   clearLogsBtn: $<HTMLButtonElement>("clear-logs-btn"),
   toast: $<HTMLDivElement>("toast"),
 };
@@ -182,12 +222,82 @@ function renderSafety(safety: SafetyStatus): void {
   els.toggleFailsafe.checked = Boolean(safety.failsafe_enabled);
   els.toggleCorner.checked = Boolean(safety.corner_failsafe_enabled);
   els.toggleClipboard.checked = Boolean(safety.clipboard_enabled);
+  els.toggleOverlay.checked = Boolean(safety.overlay_enabled);
+  els.togglePrivacyShield.checked = safety.privacy_shield_enabled !== false;
+  if (document.activeElement !== els.inBlockedApps && Array.isArray(safety.blocked_apps)) {
+    els.inBlockedApps.value = safety.blocked_apps.join(", ");
+  }
   const lockedId = safety.locked_monitor_id ?? null;
   els.toggleMonitorLock.checked = lockedId !== null;
   els.lockBadge.className = lockedId !== null ? "pill pill-ok" : "pill pill-muted";
   els.lockBadge.textContent = lockedId !== null ? `#${lockedId}` : "Off";
   if (safety.hotkeys_registered?.length) {
     els.hotkeysInfo.textContent = `Global emergency stop: ${safety.hotkeys_registered.join(" · ")}`;
+  }
+}
+
+function renderMacros(macros: MacroItem[], recorder: RecorderState): void {
+  state.macros = macros;
+  state.recorder = recorder;
+  els.recBadge.className = recorder.recording ? "pill pill-warn" : "pill pill-muted";
+  els.recBadge.textContent = recorder.recording ? "REC" : "Idle";
+  els.btnRecToggle.textContent = recorder.recording ? "■ Stop" : "● Record";
+  els.recCount.textContent = `${recorder.recorded_steps.length} step(s) recorded`;
+
+  els.macrosList.replaceChildren();
+  if (macros.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "hint";
+    empty.textContent = "No saved macros yet. Click Record, perform actions, then Save.";
+    els.macrosList.appendChild(empty);
+    return;
+  }
+  for (const m of macros) {
+    const row = document.createElement("div");
+    row.className = "win-row";
+
+    const meta = document.createElement("span");
+    meta.className = "win-meta";
+    meta.textContent = m.name;
+    const sub = document.createElement("span");
+    sub.className = "win-proc";
+    sub.textContent = `(${m.steps.length} steps)`;
+    meta.appendChild(sub);
+
+    const actions = document.createElement("div");
+    actions.className = "btn-row";
+
+    const runBtn = document.createElement("button");
+    runBtn.type = "button";
+    runBtn.className = "btn btn-pri btn-xs";
+    runBtn.textContent = "▶ Run";
+    runBtn.addEventListener("click", async () => {
+      const snap = await callTool("app_recorder_action", {
+        action: "run",
+        name: m.name,
+        monitor_id: state.selectedMonitorId,
+      });
+      if (snap) {
+        applySnapshot(snap);
+        showToast(`Macro "${m.name}" executed`);
+      }
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-ghost btn-xs";
+    delBtn.textContent = "✕";
+    delBtn.addEventListener("click", async () => {
+      const snap = await callTool("app_recorder_action", { action: "delete", name: m.name });
+      if (snap) {
+        applySnapshot(snap);
+        showToast(`Deleted "${m.name}"`);
+      }
+    });
+
+    actions.append(runBtn, delBtn);
+    row.append(meta, actions);
+    els.macrosList.appendChild(row);
   }
 }
 
@@ -212,6 +322,7 @@ function renderMonitors(monitors: MonitorInfo[], selectedId?: number): void {
   }
   els.monitorSelect.value = String(state.selectedMonitorId);
   els.winTargetId.textContent = String(state.selectedMonitorId);
+  els.launchTargetId.textContent = String(state.selectedMonitorId);
   const mon = getSelectedMonitor();
   els.monMeta.textContent = mon ? `#${mon.id} ${mon.width}×${mon.height} (${mon.scale_percent}%)` : "—";
 }
@@ -307,6 +418,9 @@ function applySnapshot(snap: PanelSnapshot): void {
   if (snap.monitors) renderMonitors(snap.monitors, snap.selected_monitor_id);
   if (snap.vdd) renderVdd(snap.vdd);
   if (snap.safety) renderSafety(snap.safety);
+  if (snap.macros || snap.recorder) {
+    renderMacros(snap.macros || state.macros, snap.recorder || state.recorder);
+  }
   if (snap.cursor) {
     state.cursor = snap.cursor;
     els.osCursor.textContent = `(${snap.cursor.x}, ${snap.cursor.y})`;
@@ -636,6 +750,108 @@ els.toggleClipboard.addEventListener("change", async () => {
     showToast(els.toggleClipboard.checked ? "Clipboard opt-in enabled" : "Clipboard access disabled");
   }
 });
+
+els.toggleOverlay.addEventListener("change", async () => {
+  const res = await callTool("app_update_safety_config", {
+    overlay_enabled: els.toggleOverlay.checked,
+    overlay_monitor_id: state.selectedMonitorId,
+  });
+  if (res?.safety) {
+    renderSafety(res.safety);
+    showToast(els.toggleOverlay.checked ? `Visual Overlay active on #${state.selectedMonitorId}` : "Visual Overlay off");
+  }
+});
+
+els.togglePrivacyShield.addEventListener("change", async () => {
+  const res = await callTool("app_update_safety_config", {
+    privacy_shield_enabled: els.togglePrivacyShield.checked,
+  });
+  if (res?.safety) {
+    renderSafety(res.safety);
+    showToast(els.togglePrivacyShield.checked ? "Privacy Shield enabled" : "Privacy Shield disabled");
+  }
+});
+
+els.btnSaveBlocklist.addEventListener("click", async () => {
+  const list = els.inBlockedApps.value
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const res = await callTool("app_update_safety_config", { blocked_apps: list });
+  if (res?.safety) {
+    renderSafety(res.safety);
+    showToast(`Saved ${list.length} protected app rule(s)`);
+  }
+});
+
+els.btnLaunchApp.addEventListener("click", async () => {
+  const target = els.inLaunchTarget.value.trim();
+  if (!target) return;
+  showToast(`Launching "${target}" → #${state.selectedMonitorId}…`);
+  const res = await callTool("launch_app_on_monitor", {
+    target,
+    monitor_id: state.selectedMonitorId,
+    maximize: true,
+  });
+  if (res) {
+    els.inLaunchTarget.value = "";
+    showToast(`Launched on #${state.selectedMonitorId}`);
+    await fetchLiveFrame();
+    if (els.windowsCard.open) await refreshWindowsList();
+  }
+});
+
+els.btnRecToggle.addEventListener("click", async () => {
+  const act = state.recorder.recording ? "stop" : "start";
+  const snap = await callTool("app_recorder_action", { action: act, monitor_id: state.selectedMonitorId });
+  if (snap) {
+    applySnapshot(snap);
+    showToast(act === "start" ? "Recording actions…" : "Recording stopped");
+  }
+});
+
+els.btnRecClear.addEventListener("click", async () => {
+  const snap = await callTool("app_recorder_action", { action: "clear" });
+  if (snap) applySnapshot(snap);
+});
+
+els.btnMacroSave.addEventListener("click", async () => {
+  const name = els.inMacroName.value.trim();
+  if (!name) {
+    showToast("Enter a macro name first", true);
+    return;
+  }
+  const snap = await callTool("app_recorder_action", {
+    action: "save",
+    name,
+    monitor_id: state.selectedMonitorId,
+  });
+  if (snap) {
+    els.inMacroName.value = "";
+    applySnapshot(snap);
+    showToast(`Saved macro "${name}"`);
+  }
+});
+
+async function exportAuditLogs(format: "markdown" | "json"): Promise<void> {
+  const res = await callTool("app_export_logs", { format });
+  if (!res?.content) return;
+  const blob = new Blob([res.content], {
+    type: format === "json" ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = format === "json" ? "pc-control-bridge-audit.json" : "pc-control-bridge-audit.md";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`Exported audit log (${format.toUpperCase()})`);
+}
+
+els.exportMdBtn.addEventListener("click", () => exportAuditLogs("markdown"));
+els.exportJsonBtn.addEventListener("click", () => exportAuditLogs("json"));
 
 async function refreshWindowsList(): Promise<void> {
   const res = (await callTool("list_windows")) as ({ windows?: WindowItem[] } & PanelSnapshot) | null;

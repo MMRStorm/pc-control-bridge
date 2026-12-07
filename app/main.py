@@ -25,24 +25,37 @@ from app.capture import (
 )
 from app.config import Settings, load_settings
 from app.input_win32 import InputAbortedError, Win32InputController
+from app.macros import MacroStore
 from app.models import (
     ActionLogEntry,
     ActionResponse,
     BatchActionsRequest,
     BatchActionsResponse,
+    BatchStep,
     ClipboardRequest,
     ClipboardResponse,
     KeyboardHotkeyRequest,
     KeyboardTypeRequest,
+    LaunchAppRequest,
+    LaunchAppResponse,
     LoginRequest,
+    MacroDefinition,
+    MacroRunRequest,
+    MacroSaveRequest,
+    MacrosResponse,
     MonitorsResponse,
     MouseClickRequest,
     MouseDragRequest,
     MouseMoveRequest,
     MouseScrollRequest,
+    OcrRequest,
+    OcrResponse,
+    RecorderStatus,
     SafetyConfigRequest,
     SafetyStatus,
     StatusResponse,
+    UiClickRequest,
+    UiTreeResponse,
     VddResolutionRequest,
     VddStatusResponse,
     VddToggleRequest,
@@ -52,6 +65,7 @@ from app.models import (
     WindowMoveRequest,
     WindowsResponse,
 )
+from app.overlay import VisualOverlay
 from app.safety import ControlPausedError, SafetyController
 from app.security import (
     ConcurrencyGuard,
@@ -63,10 +77,14 @@ from app.security import (
     is_valid_localhost_host,
     is_valid_mutating_origin,
 )
+from app.uia_ocr import inspect_ui_tree, ocr_image_bytes
 from app.vdd import get_vdd_status, set_vdd_enabled, set_virtual_monitor_resolution
 from app.windows_win32 import (
     focus_window,
     get_clipboard_text,
+    get_foreground_window_info,
+    get_visible_windows_on_monitor,
+    launch_app_on_monitor,
     list_windows,
     move_window_to_monitor,
     set_clipboard_text,
@@ -134,6 +152,8 @@ def create_app(
     capture_service: ScreenCaptureService | None = None,
     input_controller: Win32InputController | None = None,
     safety_controller: SafetyController | None = None,
+    macro_store: MacroStore | None = None,
+    overlay_controller: VisualOverlay | None = None,
     enable_background_watchers: bool = True,
     max_mjpeg_streams: int = 4,
     max_sse_clients: int = 10,
@@ -149,9 +169,61 @@ def create_app(
         max_log_entries=cfg.max_log_entries,
         enable_background_watchers=enable_background_watchers,
     )
+    macros = macro_store or MacroStore()
+    overlay = overlay_controller or VisualOverlay(allow_win32_window=enable_background_watchers)
     login_limiter = LoginRateLimiter(max_failures=8, window_seconds=60.0)
     stream_guard = ConcurrencyGuard(max_slots=max_mjpeg_streams)
     sse_guard = ConcurrencyGuard(max_slots=max_sse_clients)
+
+    def _sync_overlay(monitor_id: int | None = None) -> None:
+        st = safety.get_status()
+        mon = None
+        target_id = monitor_id or st.locked_monitor_id
+        try:
+            mons = capture.list_monitors()
+            if target_id:
+                mon = next((m for m in mons if m.id == target_id), None)
+            if mon is None and mons:
+                mon = next((m for m in mons if m.is_virtual and not m.is_primary), mons[0])
+        except Exception:
+            mon = None
+        overlay.set_enabled(st.overlay_enabled, monitor=mon, paused=st.paused)
+
+    def _check_privacy_shield_input(monitor_id: int | None, action: str) -> None:
+        st = safety.get_status()
+        if not st.privacy_shield_enabled:
+            return
+        try:
+            mons = capture.list_monitors()
+            fg = get_foreground_window_info(mons)
+        except Exception:
+            return
+        if fg is not None:
+            safety.assert_window_not_shielded(
+                fg.process_name,
+                fg.title,
+                category="safety",
+                action=action,
+                monitor_id=monitor_id,
+            )
+
+    def _check_privacy_shield_monitor(monitor_id: int, action: str) -> None:
+        st = safety.get_status()
+        if not st.privacy_shield_enabled:
+            return
+        try:
+            mons = capture.list_monitors()
+            vis = get_visible_windows_on_monitor(mons, monitor_id)
+        except Exception:
+            return
+        for win in vis:
+            safety.assert_window_not_shielded(
+                win.process_name,
+                win.title,
+                category="safety",
+                action=action,
+                monitor_id=monitor_id,
+            )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -168,6 +240,7 @@ def create_app(
         try:
             yield
         finally:
+            overlay.stop()
             safety.stop()
 
     app = FastAPI(
@@ -187,6 +260,8 @@ def create_app(
     app.state.capture = capture
     app.state.input = win_input
     app.state.safety = safety
+    app.state.macros = macros
+    app.state.overlay = overlay
     app.state.login_limiter = login_limiter
     app.state.stream_guard = stream_guard
     app.state.sse_guard = sse_guard
@@ -386,7 +461,10 @@ def create_app(
             kwargs["region"] = region
 
         try:
+            await asyncio.to_thread(_check_privacy_shield_monitor, monitor_id, "screenshot")
             img_bytes, content_type, mon = await asyncio.to_thread(capture.capture_bytes, **kwargs)
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except ValueError as exc:
@@ -500,11 +578,13 @@ def create_app(
         def _exec() -> None:
             with safety.input_lock:
                 safety.assert_allowed("mouse", "move", details, monitor_id=req.monitor_id)
+                _check_privacy_shield_input(req.monitor_id, "move")
                 safety.mark_action_start()
                 try:
                     win_input.move(abs_x, abs_y)
                 finally:
                     safety.mark_action_end((abs_x, abs_y))
+                macros.record_step(BatchStep(type="move", monitor_id=req.monitor_id, x=req.x, y=req.y))
                 safety.record_log(category="mouse", action="move", details=details, monitor_id=req.monitor_id)
 
         try:
@@ -525,8 +605,10 @@ def create_app(
         def _exec() -> None:
             with safety.input_lock:
                 safety.assert_allowed("mouse", "click", details, monitor_id=req.monitor_id)
+                _check_privacy_shield_input(req.monitor_id, "click")
                 safety.mark_action_start()
                 try:
+                    overlay.notify_click(abs_x, abs_y)
                     win_input.click(
                         abs_x,
                         abs_y,
@@ -537,6 +619,17 @@ def create_app(
                     )
                 finally:
                     safety.mark_action_end((abs_x, abs_y))
+                macros.record_step(
+                    BatchStep(
+                        type="click",
+                        monitor_id=req.monitor_id,
+                        x=req.x,
+                        y=req.y,
+                        button=req.button,
+                        clicks=req.clicks,
+                        hold_ms=req.hold_ms,
+                    )
+                )
                 safety.record_log(category="mouse", action="click", details=details, monitor_id=req.monitor_id)
 
         try:
@@ -645,6 +738,7 @@ def create_app(
         def _exec() -> None:
             with safety.input_lock:
                 safety.assert_allowed("keyboard", "type", details)
+                _check_privacy_shield_input(None, "type")
                 safety.mark_action_start()
                 try:
                     win_input.type_text(
@@ -655,6 +749,9 @@ def create_app(
                     )
                 finally:
                     safety.mark_action_end(None)
+                macros.record_step(
+                    BatchStep(type="type", text=req.text, interval_ms=req.interval_ms, press_enter=req.press_enter)
+                )
                 safety.record_log(category="keyboard", action="type", details=details)
 
         try:
@@ -674,6 +771,7 @@ def create_app(
         def _exec() -> None:
             with safety.input_lock:
                 safety.assert_allowed("keyboard", "hotkey", details)
+                _check_privacy_shield_input(None, "hotkey")
                 safety.mark_action_start()
                 try:
                     win_input.hotkey(
@@ -683,6 +781,7 @@ def create_app(
                     )
                 finally:
                     safety.mark_action_end(None)
+                macros.record_step(BatchStep(type="hotkey", keys=list(req.keys), hold_ms=req.hold_ms))
                 safety.record_log(category="keyboard", action="hotkey", details=details)
 
         try:
@@ -700,24 +799,33 @@ def create_app(
     @app.post("/api/safety/pause", response_model=SafetyStatus, tags=["Safety"], dependencies=[Depends(require_auth)])
     async def safety_pause(reason: str = Query("Paused via UI / API", max_length=200)):
         """Immediately engage the Kill Switch to block all mouse and keyboard input."""
-        return safety.pause(reason=reason)
+        st = safety.pause(reason=reason)
+        _sync_overlay()
+        return st
 
     @app.post("/api/safety/resume", response_model=SafetyStatus, tags=["Safety"], dependencies=[Depends(require_auth)])
     async def safety_resume():
         """Disengage the Kill Switch and allow mouse/keyboard control."""
-        return safety.resume()
+        st = safety.resume()
+        _sync_overlay()
+        return st
 
     @app.post("/api/safety/config", response_model=SafetyStatus, tags=["Safety"], dependencies=[Depends(require_auth)])
     async def safety_config(req: SafetyConfigRequest):
-        """Update failsafe toggles, Monitor Lock sandbox, and opt-in clipboard permission."""
-        return safety.update_config(
+        """Update failsafe toggles, Monitor Lock, Privacy Shield blocklist, Overlay, and opt-in clipboard."""
+        st = safety.update_config(
             failsafe_enabled=req.failsafe_enabled,
             corner_failsafe_enabled=req.corner_failsafe_enabled,
             locked_monitor_id=req.locked_monitor_id,
             clipboard_enabled=req.clipboard_enabled,
+            privacy_shield_enabled=req.privacy_shield_enabled,
+            blocked_apps=req.blocked_apps,
+            overlay_enabled=req.overlay_enabled,
         )
+        _sync_overlay()
+        return st
 
-    # ── Batch Actions, Window Manager & Opt-in Clipboard ────────────────────
+    # ── Batch Actions, UI Automation, OCR, App Launcher, Macros & Window Manager ──
 
     @app.post("/api/actions/batch", response_model=BatchActionsResponse, tags=["Mouse"], dependencies=[Depends(require_auth)])
     async def batch_actions(req: BatchActionsRequest):
@@ -730,6 +838,8 @@ def create_app(
                 capture=capture,
                 win_input=win_input,
                 safety=safety,
+                on_click=overlay.notify_click,
+                privacy_check=_check_privacy_shield_input,
             )
         except (ControlPausedError, InputAbortedError) as exc:
             raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
@@ -739,6 +849,217 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         return BatchActionsResponse(executed=len(executed_details), details=executed_details)
+
+    @app.get("/api/ui/tree", response_model=UiTreeResponse, tags=["Automation"], dependencies=[Depends(require_auth)])
+    async def get_ui_tree(
+        hwnd: int | None = Query(None, gt=0),
+        query: str | None = Query(None, max_length=120),
+        max_depth: int = Query(5, ge=1, le=10),
+        max_elements: int = Query(80, ge=1, le=200),
+        interactive_only: bool = Query(True),
+    ):
+        """Inspect Windows UI Automation tree of a window (5-10x fewer tokens than screenshots)."""
+        try:
+            monitors = await asyncio.to_thread(capture.list_monitors)
+            result = await asyncio.to_thread(
+                inspect_ui_tree,
+                monitors,
+                hwnd=hwnd,
+                query=query,
+                max_depth=max_depth,
+                max_elements=max_elements,
+                interactive_only=interactive_only,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        return result
+
+    @app.post("/api/ui/click", response_model=ActionResponse, tags=["Automation"], dependencies=[Depends(require_auth)])
+    async def click_ui(req: UiClickRequest):
+        """Locate a Windows UI Automation element by name/AutomationId and click its exact center."""
+        try:
+            monitors = await asyncio.to_thread(capture.list_monitors)
+            tree = await asyncio.to_thread(
+                inspect_ui_tree,
+                monitors,
+                hwnd=req.hwnd,
+                query=req.name,
+                max_depth=6,
+                max_elements=40,
+                interactive_only=False,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        candidates = [
+            el for el in tree.elements
+            if el.monitor_id is not None and el.x is not None and el.y is not None
+            and (not req.control_type or el.control_type.lower() == req.control_type.lower())
+        ]
+        if not candidates:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No UI element matching '{req.name}' found.")
+        needle = req.name.strip().lower()
+        candidates.sort(key=lambda e: (0 if e.name.lower() == needle else 1, 0 if e.is_enabled else 1))
+        target = candidates[0]
+        abs_x, abs_y = _resolve_target(int(target.monitor_id), int(target.x), int(target.y))
+        details = f"Click UI [{target.control_type}] '{target.name}' at ({target.x}, {target.y}) on monitor {target.monitor_id}"
+
+        def _exec() -> None:
+            with safety.input_lock:
+                safety.assert_allowed("mouse", "ui_click", details, monitor_id=target.monitor_id)
+                _check_privacy_shield_input(target.monitor_id, "ui_click")
+                safety.mark_action_start()
+                try:
+                    overlay.notify_click(abs_x, abs_y)
+                    win_input.click(
+                        abs_x,
+                        abs_y,
+                        button=req.button,
+                        clicks=req.clicks,
+                        abort_check=lambda: safety.assert_not_aborted(),
+                    )
+                finally:
+                    safety.mark_action_end((abs_x, abs_y))
+                safety.record_log(category="mouse", action="ui_click", details=details, monitor_id=target.monitor_id)
+
+        try:
+            await asyncio.to_thread(_exec)
+        except (ControlPausedError, InputAbortedError) as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        return ActionResponse(action="ui_click", details=details, monitor_id=target.monitor_id)
+
+    @app.post("/api/ocr", response_model=OcrResponse, tags=["Automation"], dependencies=[Depends(require_auth)])
+    async def run_ocr(req: OcrRequest):
+        """Run offline native Windows 10/11 OCR on a monitor or crop region to locate text coordinates."""
+        region: tuple[int, int, int, int] | None = None
+        offset_x, offset_y = 0, 0
+        if any(v is not None for v in (req.crop_x, req.crop_y, req.crop_w, req.crop_h)):
+            if None in (req.crop_x, req.crop_y, req.crop_w, req.crop_h):
+                raise HTTPException(status_code=422, detail="Provide all 4 crop_x, crop_y, crop_w, crop_h parameters.")
+            region = (int(req.crop_x), int(req.crop_y), int(req.crop_w), int(req.crop_h))
+            offset_x, offset_y = region[0], region[1]
+
+        try:
+            await asyncio.to_thread(_check_privacy_shield_monitor, req.monitor_id, "ocr")
+            kwargs: dict[str, Any] = {"monitor_id": req.monitor_id, "fmt": "png", "grid": False, "max_width": None}
+            if region is not None:
+                kwargs["region"] = region
+            img_bytes, _ctype, _mon = await asyncio.to_thread(capture.capture_bytes, **kwargs)
+            return await asyncio.to_thread(
+                ocr_image_bytes,
+                img_bytes,
+                monitor_id=req.monitor_id,
+                query=req.query,
+                offset_x=offset_x,
+                offset_y=offset_y,
+                max_matches=req.max_matches,
+            )
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+    @app.post("/api/apps/launch", response_model=LaunchAppResponse, tags=["Windows"], dependencies=[Depends(require_auth)])
+    async def launch_app(req: LaunchAppRequest):
+        """Launch a safe application or URL and automatically move its window onto the selected monitor."""
+        details = f"Launch '{req.target}' on monitor {req.monitor_id}"
+        try:
+            safety.assert_allowed("system", "launch_app", details, monitor_id=req.monitor_id)
+            safety.assert_window_not_shielded(req.target, req.target, category="system", action="launch_app", monitor_id=req.monitor_id)
+            monitors = await asyncio.to_thread(capture.list_monitors)
+            mon = await asyncio.to_thread(capture.get_monitor, req.monitor_id)
+            result = await asyncio.to_thread(
+                launch_app_on_monitor,
+                req.target,
+                mon,
+                monitors,
+                maximize=req.maximize,
+                timeout_s=req.timeout_s,
+                abort_check=lambda: safety.assert_not_aborted(),
+            )
+        except (ControlPausedError, InputAbortedError) as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        safety.record_log(category="system", action="launch_app", details=result.details, monitor_id=req.monitor_id)
+        return result
+
+    @app.get("/api/macros", response_model=MacrosResponse, tags=["Macros"], dependencies=[Depends(require_auth)])
+    async def list_saved_macros():
+        """List saved macros and current action recorder state."""
+        return MacrosResponse(macros=macros.list_macros(), recorder=macros.get_recorder_status())
+
+    @app.post("/api/macros", response_model=MacroDefinition, tags=["Macros"], dependencies=[Depends(require_auth)])
+    async def save_macro(req: MacroSaveRequest):
+        """Save or overwrite a named reusable macro."""
+        try:
+            saved = macros.save_macro(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        safety.record_log(category="system", action="macro_saved", details=f"Saved macro '{saved.name}' ({len(saved.steps)} steps)")
+        return saved
+
+    @app.delete("/api/macros/{name}", tags=["Macros"], dependencies=[Depends(require_auth)])
+    async def delete_macro(name: str):
+        """Delete a saved macro by name."""
+        deleted = macros.delete_macro(name)
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Macro '{name}' not found.")
+        return {"ok": True, "deleted": name}
+
+    @app.post("/api/macros/{name}/run", response_model=BatchActionsResponse, tags=["Macros"], dependencies=[Depends(require_auth)])
+    async def run_macro(name: str, req: MacroRunRequest | None = None):
+        """Replay a saved macro with zero vision tokens."""
+        try:
+            macro = macros.get_macro(name)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+        mon_id = req.monitor_id if (req and req.monitor_id) else macro.default_monitor_id
+        try:
+            executed_details = await asyncio.to_thread(
+                execute_batch_steps,
+                steps=macro.steps,
+                default_monitor_id=mon_id,
+                capture=capture,
+                win_input=win_input,
+                safety=safety,
+                on_click=overlay.notify_click,
+                privacy_check=_check_privacy_shield_input,
+            )
+        except (ControlPausedError, InputAbortedError) as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        safety.record_log(category="system", action="macro_run", details=f"Ran macro '{macro.name}' ({len(executed_details)} steps)", monitor_id=mon_id)
+        return BatchActionsResponse(executed=len(executed_details), details=executed_details)
+
+    @app.post("/api/macros/recorder/start", response_model=RecorderStatus, tags=["Macros"], dependencies=[Depends(require_auth)])
+    async def start_macro_recorder(clear: bool = Query(True)):
+        """Start recording executed mouse & keyboard actions into a reusable macro."""
+        return macros.start_recording(clear=clear)
+
+    @app.post("/api/macros/recorder/stop", response_model=RecorderStatus, tags=["Macros"], dependencies=[Depends(require_auth)])
+    async def stop_macro_recorder():
+        """Stop recording actions."""
+        return macros.stop_recording()
+
+    @app.post("/api/macros/recorder/clear", response_model=RecorderStatus, tags=["Macros"], dependencies=[Depends(require_auth)])
+    async def clear_macro_recorder():
+        """Clear recorded steps buffer."""
+        return macros.clear_recording()
 
     @app.get("/api/windows", response_model=WindowsResponse, tags=["Windows"], dependencies=[Depends(require_auth)])
     async def get_windows():
@@ -824,6 +1145,22 @@ def create_app(
         """Clear the in-memory live action log."""
         safety.clear_logs()
         return {"ok": True}
+
+    @app.get("/api/logs/export", tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def export_logs(format: str = Query("markdown", pattern="^(markdown|json)$")):
+        """Export the live action audit log as Markdown or JSON."""
+        fmt = "json" if format == "json" else "markdown"
+        content = safety.export_logs(fmt)
+        media = "application/json; charset=utf-8" if fmt == "json" else "text/markdown; charset=utf-8"
+        ext = "json" if fmt == "json" else "md"
+        return Response(
+            content=content,
+            media_type=media,
+            headers={
+                "Content-Disposition": f'attachment; filename="pc-control-bridge-audit.{ext}"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.get("/api/events", tags=["Safety"], dependencies=[Depends(require_auth)])
     async def stream_events(request: Request):

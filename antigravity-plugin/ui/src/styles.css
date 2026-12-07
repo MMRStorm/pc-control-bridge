@@ -306,6 +306,12 @@ html, body {
   gap: 6px;
 }
 
+.grid-launch {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+
 .field {
   display: flex;
   flex-direction: column;

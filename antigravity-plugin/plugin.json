@@ -1,7 +1,7 @@
 {
   "name": "pc-control-bridge",
   "displayName": "PC Control Bridge",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Local Windows screen streaming and safe mouse/keyboard control directly inside Antigravity (multi-monitor, DPI-aware, Unicode/AZERTY, and optional Virtual Display Driver support).",
   "logo": "assets/logo.svg",
   "repository": "https://github.com/MMRStorm/pc-control-bridge",

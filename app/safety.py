@@ -32,6 +32,17 @@ PM_REMOVE = 0x0001
 HOTKEY_ID_CTRL_ALT_F12 = 1
 HOTKEY_ID_PAUSE = 2
 
+DEFAULT_BLOCKED_APPS: tuple[str, ...] = (
+    "1password",
+    "bitwarden",
+    "keepass",
+    "keepassxc",
+    "dashlane",
+    "lastpass",
+    "enpass",
+    "protonpass",
+)
+
 
 class _MSG(ctypes.Structure):
     _fields_ = [
@@ -59,6 +70,9 @@ class SafetyController:
         corner_failsafe_enabled: bool = True,
         locked_monitor_id: int | None = None,
         clipboard_enabled: bool = False,
+        privacy_shield_enabled: bool = True,
+        blocked_apps: list[str] | None = None,
+        overlay_enabled: bool = False,
         max_log_entries: int = 200,
         enable_background_watchers: bool = True,
         cursor_provider: Callable[[], tuple[int, int] | None] = get_cursor_position_checked,
@@ -72,6 +86,11 @@ class SafetyController:
         self._corner_failsafe_enabled: bool = corner_failsafe_enabled
         self._locked_monitor_id: int | None = locked_monitor_id
         self._clipboard_enabled: bool = clipboard_enabled
+        self._privacy_shield_enabled: bool = privacy_shield_enabled
+        self._blocked_apps: list[str] = self._normalize_blocked_apps(
+            list(DEFAULT_BLOCKED_APPS) if blocked_apps is None else blocked_apps
+        )
+        self._overlay_enabled: bool = overlay_enabled
         self._enable_background_watchers: bool = enable_background_watchers
         self._cursor_provider = cursor_provider
 
@@ -131,6 +150,19 @@ class SafetyController:
         if self._failsafe_thread and self._failsafe_thread.is_alive():
             self._failsafe_thread.join(timeout=1.5)
 
+    @staticmethod
+    def _normalize_blocked_apps(patterns: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in patterns:
+            item = raw.strip().lower()[:64]
+            if item and item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+            if len(cleaned) >= 50:
+                break
+        return cleaned
+
     def get_status(self) -> SafetyStatus:
         with self._state_lock:
             return SafetyStatus(
@@ -140,6 +172,9 @@ class SafetyController:
                 corner_failsafe_enabled=self._corner_failsafe_enabled,
                 locked_monitor_id=self._locked_monitor_id,
                 clipboard_enabled=self._clipboard_enabled,
+                privacy_shield_enabled=self._privacy_shield_enabled,
+                blocked_apps=list(self._blocked_apps),
+                overlay_enabled=self._overlay_enabled,
                 hotkeys_registered=list(self._hotkeys_registered),
             )
 
@@ -182,6 +217,9 @@ class SafetyController:
         corner_failsafe_enabled: bool | None = None,
         locked_monitor_id: int | None = None,
         clipboard_enabled: bool | None = None,
+        privacy_shield_enabled: bool | None = None,
+        blocked_apps: list[str] | None = None,
+        overlay_enabled: bool | None = None,
     ) -> SafetyStatus:
         with self._state_lock:
             if failsafe_enabled is not None:
@@ -192,6 +230,12 @@ class SafetyController:
                 self._locked_monitor_id = None if locked_monitor_id <= 0 else int(locked_monitor_id)
             if clipboard_enabled is not None:
                 self._clipboard_enabled = clipboard_enabled
+            if privacy_shield_enabled is not None:
+                self._privacy_shield_enabled = privacy_shield_enabled
+            if blocked_apps is not None:
+                self._blocked_apps = self._normalize_blocked_apps(blocked_apps)
+            if overlay_enabled is not None:
+                self._overlay_enabled = overlay_enabled
             status = self.get_status()
 
         lock_str = f"#{status.locked_monitor_id}" if status.locked_monitor_id else "off"
@@ -200,12 +244,48 @@ class SafetyController:
             action="config_updated",
             details=(
                 f"takeover={status.failsafe_enabled}, corner={status.corner_failsafe_enabled}, "
-                f"monitor_lock={lock_str}, clipboard={status.clipboard_enabled}"
+                f"monitor_lock={lock_str}, clipboard={status.clipboard_enabled}, "
+                f"shield={status.privacy_shield_enabled}({len(status.blocked_apps)}), "
+                f"overlay={status.overlay_enabled}"
             ),
             status="ok",
         )
         self._broadcast({"type": "safety", "data": status.model_dump()})
         return status
+
+    def match_blocked_app(self, process_name: str = "", title: str = "") -> str | None:
+        """Return the matched Privacy Shield rule if this app/window is protected, else None."""
+        with self._state_lock:
+            if not self._privacy_shield_enabled or not self._blocked_apps:
+                return None
+            patterns = list(self._blocked_apps)
+        haystack = f"{process_name} {title}".lower()
+        for pat in patterns:
+            if pat in haystack:
+                return pat
+        return None
+
+    def assert_window_not_shielded(
+        self,
+        process_name: str,
+        title: str,
+        *,
+        category: Literal["mouse", "keyboard", "system"] = "system",
+        action: str = "interact",
+        monitor_id: int | None = None,
+    ) -> None:
+        """Block input or capture when Privacy Shield matches a protected application."""
+        matched = self.match_blocked_app(process_name, title)
+        if matched is not None:
+            reason = f"Privacy Shield active: blocked protected app matching '{matched}'"
+            self.record_log(
+                category=category,
+                action=action,
+                details=f"Blocked ({reason})",
+                monitor_id=monitor_id,
+                status="blocked",
+            )
+            raise ControlPausedError(reason)
 
     def assert_allowed(
         self,
@@ -356,6 +436,28 @@ class SafetyController:
         with self._state_lock:
             self._logs.clear()
         self._broadcast({"type": "logs_cleared", "data": {}})
+
+    def export_logs(self, fmt: Literal["json", "markdown"] = "markdown") -> str:
+        """Export the in-memory action audit log as JSON or a clean Markdown table."""
+        import json as _json
+
+        entries = self.get_logs(limit=1000)
+        if fmt == "json":
+            return _json.dumps([e.model_dump() for e in entries], indent=2, ensure_ascii=False)
+
+        lines = [
+            "# PC Control Bridge — Action Audit Log",
+            "",
+            "| # | Time | Category | Status | Monitor | Action | Details |",
+            "|---:|---|---|---|---|---|---|",
+        ]
+        for e in entries:
+            mon = f"#{e.monitor_id}" if e.monitor_id else "-"
+            safe_details = e.details.replace("|", "\\|").replace("\n", " ")
+            lines.append(
+                f"| {e.id} | {e.timestamp} | {e.category} | {e.status} | {mon} | `{e.action}` | {safe_details} |"
+            )
+        return "\n".join(lines) + "\n"
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)

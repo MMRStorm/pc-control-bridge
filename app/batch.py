@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Callable
 
 from app.capture import monitor_to_virtual
 from app.models import BatchStep
@@ -17,6 +17,8 @@ def execute_batch_steps(
     capture: Any,
     win_input: Any,
     safety: SafetyController,
+    on_click: Callable[[int, int], None] | None = None,
+    privacy_check: Callable[[int | None, str], None] | None = None,
 ) -> list[str]:
     """Execute a sequence of up to 20 mouse/keyboard/wait actions atomically.
 
@@ -66,8 +68,12 @@ def execute_batch_steps(
                 hold_ms = 15 if step.hold_ms is None else step.hold_ms
                 detail = f"Click ({step.button}) at ({step.x}, {step.y}) on monitor {mon_id}"
                 safety.assert_allowed("mouse", "click", detail, monitor_id=mon_id)
+                if privacy_check:
+                    privacy_check(mon_id, "click")
                 safety.mark_action_start()
                 try:
+                    if on_click:
+                        on_click(abs_x, abs_y)
                     win_input.click(
                         abs_x,
                         abs_y,
@@ -143,6 +149,8 @@ def execute_batch_steps(
                 preview = step.text if len(step.text) <= 32 else step.text[:29] + "..."
                 detail = f'Type "{preview}" ({len(step.text)} chars{" + Enter" if step.press_enter else ""})'
                 safety.assert_allowed("keyboard", "type", detail)
+                if privacy_check:
+                    privacy_check(None, "type")
                 safety.mark_action_start()
                 try:
                     win_input.type_text(
@@ -163,6 +171,8 @@ def execute_batch_steps(
                 hold_ms = 20 if step.hold_ms is None else step.hold_ms
                 detail = f"Hotkey [{'+'.join(step.keys)}]"
                 safety.assert_allowed("keyboard", "hotkey", detail)
+                if privacy_check:
+                    privacy_check(None, "hotkey")
                 safety.mark_action_start()
                 try:
                     win_input.hotkey(

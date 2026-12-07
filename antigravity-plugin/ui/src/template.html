@@ -131,8 +131,13 @@
       </section>
 
       <details class="card" id="windows-card">
-        <summary>Windows → Send to Selected Screen</summary>
+        <summary>Windows &amp; Quick App Launcher</summary>
         <div class="card-body">
+          <div class="grid-launch">
+            <input id="in-launch-target" type="text" class="input" placeholder="App or URL (notepad, steam://..., https://...)" />
+            <button id="btn-launch-app" type="button" class="btn btn-pri btn-sm">Launch → #<span id="launch-target-id">1</span></button>
+          </div>
+          <div class="divider"></div>
           <div class="btn-row">
             <button id="btn-refresh-windows" type="button" class="btn btn-sec btn-xs">↻ Refresh Windows</button>
             <span class="hint">Click → Move to toss an app onto Monitor #<span id="win-target-id">1</span></span>
@@ -141,13 +146,41 @@
         </div>
       </details>
 
+      <details class="card" id="macros-card">
+        <summary>Macros &amp; Action Recorder <code id="rec-badge" class="pill pill-muted">Idle</code></summary>
+        <div class="card-body">
+          <div class="btn-row">
+            <button id="btn-rec-toggle" type="button" class="btn btn-sec btn-xs">● Record</button>
+            <button id="btn-rec-clear" type="button" class="btn btn-ghost btn-xs">Clear</button>
+            <span id="rec-count" class="hint">0 steps recorded</span>
+          </div>
+          <div class="grid-launch">
+            <input id="in-macro-name" type="text" class="input" placeholder="Macro name (e.g. open-steam-library)" />
+            <button id="btn-macro-save" type="button" class="btn btn-pri btn-sm">Save</button>
+          </div>
+          <div id="macros-list" class="win-list"></div>
+        </div>
+      </details>
+
       <details class="card">
-        <summary>Safety, Monitor Lock &amp; Failsafe</summary>
+        <summary>Safety, Monitor Lock, Privacy Shield &amp; Overlay</summary>
         <div class="card-body">
           <label class="switch-row">
             <span>Lock agent to selected monitor only <code id="lock-badge" class="pill pill-muted">Off</code></span>
             <input id="toggle-monitor-lock" type="checkbox" />
           </label>
+          <label class="switch-row">
+            <span>Click-through Visual Overlay (border + click ripples)</span>
+            <input id="toggle-overlay" type="checkbox" />
+          </label>
+          <label class="switch-row">
+            <span>Privacy Shield (block password managers &amp; sensitive apps)</span>
+            <input id="toggle-privacy-shield" type="checkbox" checked />
+          </label>
+          <div class="grid-launch">
+            <input id="in-blocked-apps" type="text" class="input" placeholder="1password, bitwarden, keepass..." />
+            <button id="btn-save-blocklist" type="button" class="btn btn-sec btn-sm">Save</button>
+          </div>
           <label class="switch-row">
             <span>Allow opt-in clipboard read/write</span>
             <input id="toggle-clipboard" type="checkbox" />
@@ -169,7 +202,11 @@
       <section class="card log-card">
         <div class="log-header">
           <strong>Live Action Log</strong>
-          <button id="clear-logs-btn" type="button" class="btn btn-ghost btn-xs">Clear</button>
+          <div class="btn-row">
+            <button id="export-md-btn" type="button" class="btn btn-ghost btn-xs" title="Download Markdown audit report">Export MD</button>
+            <button id="export-json-btn" type="button" class="btn btn-ghost btn-xs" title="Download JSON audit report">JSON</button>
+            <button id="clear-logs-btn" type="button" class="btn btn-ghost btn-xs">Clear</button>
+          </div>
         </div>
         <div id="log-list" class="log-list"></div>
       </section>
