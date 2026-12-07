@@ -56,8 +56,13 @@ New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
 
 # Copy plugin metadata & assets
 Copy-Item -Path (Join-Path $PluginSrc "plugin.json") -Destination $TargetDir -Force
-Copy-Item -Path (Join-Path $PluginSrc "mcp_config.json") -Destination $TargetDir -Force
 Copy-Item -Path $ReqFile -Destination (Join-Path $TargetDir "requirements-plugin.txt") -Force
+
+# Render mcp_config.json with resolved local Windows paths (repo file stays 100% generic)
+$resolvedRoot = ($TargetDir -replace '\\', '/')
+$rawMcpCfg = Get-Content -Path (Join-Path $PluginSrc "mcp_config.json") -Raw -Encoding UTF8
+$renderedMcpCfg = $rawMcpCfg.Replace('${PLUGIN_ROOT}', $resolvedRoot)
+Set-Content -Path (Join-Path $TargetDir "mcp_config.json") -Value $renderedMcpCfg -Encoding UTF8 -NoNewline
 
 foreach ($sub in @("assets", "rules", "skills", "server")) {
     $dstSub = Join-Path $TargetDir $sub
