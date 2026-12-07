@@ -11,6 +11,8 @@
   const state = {
     monitors: [],
     selectedMonitorId: 1,
+    hasAutoSelectedMonitor: false,
+    vdd: null,
     fps: 12,
     quality: 75,
     showGrid: false,
@@ -80,6 +82,9 @@
     hotkeyInput: document.getElementById("hotkey-input"),
     btnSendHotkey: document.getElementById("btn-send-hotkey"),
     hotkeysBadge: document.getElementById("hotkeys-badge"),
+    vddBadge: document.getElementById("vdd-badge"),
+    vddSummary: document.getElementById("vdd-summary"),
+    btnSelectVdd: document.getElementById("btn-select-vdd"),
     toggleFailsafe: document.getElementById("toggle-failsafe"),
     toggleCornerFailsafe: document.getElementById("toggle-corner-failsafe"),
     actionLog: document.getElementById("action-log"),
@@ -190,18 +195,63 @@
     for (const m of state.monitors) {
       const opt = document.createElement("option");
       opt.value = String(m.id);
-      opt.textContent = `${m.name} (${m.width}×${m.height} · ${m.scale_percent}% DPI)`;
+      const vtag = m.is_virtual ? " [Virtual]" : "";
+      opt.textContent = `${m.name}${vtag} (${m.width}×${m.height} · ${m.scale_percent}% DPI)`;
       els.monitorSelect.appendChild(opt);
     }
 
+    // On initial load, automatically prefer a dedicated Virtual Display if present (avoids mirror loops)
+    if (!state.hasAutoSelectedMonitor && state.monitors.length > 1) {
+      const virtualMon = state.monitors.find((m) => m.is_virtual && !m.is_primary) || state.monitors.find((m) => m.is_virtual);
+      if (virtualMon) {
+        state.selectedMonitorId = virtualMon.id;
+      }
+    }
+    state.hasAutoSelectedMonitor = true;
+
     if (!state.monitors.some((m) => m.id === state.selectedMonitorId) && state.monitors.length > 0) {
-      // Prefer a non-primary (secondary / virtual Sunshine) monitor if available? Keep Monitor 1 default for predictability
       state.selectedMonitorId = state.monitors[0].id;
     }
 
     els.monitorSelect.value = String(state.selectedMonitorId);
     updateMonitorMeta();
     restartStream();
+  }
+
+  async function loadVddStatus() {
+    try {
+      const vdd = await api("/api/vdd");
+      state.vdd = vdd;
+      els.vddBadge.className = "vdd-badge";
+
+      if (vdd.active_virtual_monitor_ids && vdd.active_virtual_monitor_ids.length > 0) {
+        const vid = vdd.active_virtual_monitor_ids[0];
+        els.vddBadge.classList.add("vdd-active");
+        els.vddBadge.textContent = `Active (#${vid})`;
+        const devName = vdd.devices?.[0]?.friendly_name || "Virtual Display";
+        els.vddSummary.textContent = `${devName} ready — dedicated screen active.`;
+        els.btnSelectVdd.classList.remove("hidden");
+        els.btnSelectVdd.dataset.monitorId = String(vid);
+      } else if (vdd.installed && !vdd.enabled) {
+        els.vddBadge.classList.add("vdd-disabled");
+        els.vddBadge.textContent = "Installed (Disabled)";
+        els.vddSummary.textContent = "Run setup-vdd.bat or .\\scripts\\vdd.ps1 enable to activate.";
+        els.btnSelectVdd.classList.add("hidden");
+      } else if (vdd.installed && vdd.enabled) {
+        els.vddBadge.classList.add("vdd-disabled");
+        els.vddBadge.textContent = "Enabled (No display)";
+        els.vddSummary.textContent = "Set Windows Display Settings to 'Extend these displays'.";
+        els.btnSelectVdd.classList.add("hidden");
+      } else {
+        els.vddBadge.classList.add("vdd-none");
+        els.vddBadge.textContent = "Optional";
+        els.vddSummary.textContent = "No virtual display installed (physical monitors work as-is).";
+        els.btnSelectVdd.classList.add("hidden");
+      }
+    } catch {
+      els.vddBadge.className = "vdd-badge vdd-none";
+      els.vddBadge.textContent = "Optional";
+    }
   }
 
   function updateMonitorMeta() {
@@ -624,7 +674,19 @@
   });
 
   els.refreshMonitorsBtn.addEventListener("click", () => {
-    loadMonitors().then(() => showToast("Monitor list refreshed")).catch(() => {});
+    Promise.all([loadMonitors(), loadVddStatus()])
+      .then(() => showToast("Monitors & Virtual Display refreshed"))
+      .catch(() => {});
+  });
+
+  els.btnSelectVdd.addEventListener("click", () => {
+    const vid = Number(els.btnSelectVdd.dataset.monitorId);
+    if (!vid) return;
+    state.selectedMonitorId = vid;
+    els.monitorSelect.value = String(vid);
+    updateMonitorMeta();
+    restartStream();
+    showToast(`Switched to Virtual Display #${vid}`);
   });
 
   els.fpsSelect.addEventListener("change", () => {
@@ -769,6 +831,7 @@
   // ── Bootstrap ────────────────────────────────────────────────────────────
   async function bootstrapAuthenticated() {
     await loadMonitors();
+    loadVddStatus();
     connectEvents();
     await pollCursor();
     clearInterval(state.cursorTimer);

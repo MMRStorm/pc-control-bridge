@@ -34,6 +34,7 @@ class FakeCaptureService:
                 device_name=r"\\.\DISPLAY2",
                 adapter_name="Virtual Display Driver",
                 is_primary=False,
+                is_virtual=True,
                 left=2560,
                 top=0,
                 width=1920,
@@ -122,6 +123,13 @@ def test_auth_required_on_api_endpoints(test_env) -> None:
     resp = client.get("/api/monitors", headers={"X-Session-Token": token})
     assert resp.status_code == 200
     assert len(resp.json()["monitors"]) == 2
+    assert resp.json()["monitors"][1]["is_virtual"] is True
+
+    # Optional VDD status endpoint requires auth and reports virtual monitor
+    assert client.get("/api/vdd").status_code == 401
+    vdd_resp = client.get("/api/vdd", headers={"X-Session-Token": token})
+    assert vdd_resp.status_code == 200
+    assert 2 in vdd_resp.json()["active_virtual_monitor_ids"]
 
 
 def test_cookie_auth_via_launch_url(test_env) -> None:

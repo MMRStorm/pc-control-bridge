@@ -37,8 +37,10 @@ from app.models import (
     SafetyConfigRequest,
     SafetyStatus,
     StatusResponse,
+    VddStatusResponse,
 )
 from app.safety import ControlPausedError, SafetyController
+from app.vdd import get_vdd_status
 
 logger = logging.getLogger("pc_control_bridge")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -209,6 +211,12 @@ def create_app(
             monitors=capture.list_monitors(),
             virtual_desktop=get_virtual_desktop_bounds(),
         )
+
+    @app.get("/api/vdd", response_model=VddStatusResponse, tags=["Display"], dependencies=[Depends(require_auth)])
+    async def get_virtual_display_status():
+        """Inspect optional Windows Virtual Display Driver (VDD/Sunshine/Parsec) installation and active monitors."""
+        monitors = capture.list_monitors()
+        return await asyncio.to_thread(get_vdd_status, monitors)
 
     @app.get("/api/screenshot", tags=["Display"], dependencies=[Depends(require_auth)])
     async def get_screenshot(

@@ -15,6 +15,7 @@ import mss
 from PIL import Image, ImageDraw
 
 from app.models import MonitorInfo
+from app.vdd import is_virtual_display_name
 
 logger = logging.getLogger(__name__)
 _MSS_CLS = getattr(mss, "MSS", mss.mss)
@@ -278,6 +279,7 @@ class ScreenCaptureService:
                 adapter_name = str(meta.get("adapter_name", ""))
                 friendly = str(mon.get("name") or meta.get("monitor_friendly") or "").strip()
                 is_primary = bool(meta.get("is_primary", mon.get("is_primary", left == 0 and top == 0)))
+                is_virtual = is_virtual_display_name(adapter_name, friendly, device_name)
                 dpi = int(meta.get("dpi", 96))
                 scale_percent = int(meta.get("scale_percent", 100))
 
@@ -285,8 +287,8 @@ class ScreenCaptureService:
                 label_parts = [f"Monitor {idx}"]
                 if is_primary:
                     label_parts.append("Primary")
-                if "virtual" in adapter_name.lower() or "idd" in adapter_name.lower() or "sunshine" in adapter_name.lower():
-                    label_parts.append(adapter_name)
+                if is_virtual:
+                    label_parts.append(f"Virtual ({adapter_name or friendly or 'VDD'})")
                 elif friendly and friendly.lower() != "generic pnp monitor":
                     label_parts.append(friendly)
                 elif not is_primary and adapter_name:
@@ -299,6 +301,7 @@ class ScreenCaptureService:
                         device_name=device_name,
                         adapter_name=adapter_name,
                         is_primary=is_primary,
+                        is_virtual=is_virtual,
                         left=left,
                         top=top,
                         width=width,

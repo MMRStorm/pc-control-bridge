@@ -74,16 +74,35 @@ Open the printed `Open UI` URL in your browser (or Antigravity's browser). The t
 
 ---
 
-## Using with Antigravity & a Sunshine Virtual Display
+## Optional: Built-in Virtual Display Driver (VDD) Support
 
-To avoid the "mirror effect" (where the agent sees its own browser window inside the screen capture), dedicate a second monitor or a virtual screen to the agent:
+Don't have a 2nd physical monitor? You can optionally pair **PC Control Bridge** with an open-source Windows **Virtual Display Driver** ([VirtualDrivers / MTT VDD](https://github.com/VirtualDrivers/Virtual-Display-Driver), **IddSampleDriver**, **Parsec VDD**, or **Sunshine/Apollo SudoVDA**) so the AI agent works on a dedicated virtual screen without any mirror feedback loop.
 
-1. **Create a virtual monitor** (if you don't have a 2nd physical monitor):
-   - Use **Sunshine** with the **Virtual Display Driver (VDD / IddSampleDriver)**, or **Parsec VDD**, to add a virtual 1920×1080 display set to **100% scaling** in Windows Display Settings (*Extend these displays*).
-2. **Launch PC Control Bridge** via `.\start.ps1` and open the launch URL in Antigravity's browser on **Monitor 1**.
-3. **Select Monitor 2 (Virtual Display)** from the top dropdown in PC Control Bridge.
-4. **Enable the Grid & Coords toggles** if you want visual `(x, y)` reference lines on the preview.
-5. **Click `PAUSED — CLICK TO RESUME`** when you are ready to grant mouse & keyboard control. Hit **`Ctrl+Alt+F12`**, **`Pause`**, or the big red **`STOP / PAUSE CONTROL`** button at any moment to instantly lock all input.
+### Easy Setup (Optional)
+1. **Install or toggle the driver** — double-click **`setup-vdd.bat`** (interactive menu) or run in PowerShell:
+   ```powershell
+   .\scripts\vdd.ps1 install   # Installs VirtualDrivers.Virtual-Display-Driver via winget (Admin)
+   .\scripts\vdd.ps1 enable    # Enables the virtual display (Admin)
+   .\scripts\vdd.ps1 disable   # Disables the virtual display when done (Admin)
+   .\scripts\vdd.ps1 status    # Checks installed VDD adapters (no admin required)
+   ```
+2. **Or auto-toggle with `start.ps1`**:
+   ```powershell
+   .\start.ps1 -WithVirtualDisplay -DisableVirtualDisplayOnExit
+   ```
+3. In Windows **Display Settings**, set multiple displays to **Extend these displays** (100% scale recommended on the virtual screen).
+4. **Automatic detection in UI**: When a virtual display is active, PC Control Bridge automatically detects it (`[Virtual]` badge + **Virtual Display** sidebar card) and pre-selects it on startup so you avoid the mirror effect automatically.
+
+> **Security note**: Driver install/enable/disable operations require standard Windows UAC confirmation and are intentionally exposed only through local helper scripts (`scripts/vdd.ps1` / `setup-vdd.bat`) — never via REST API endpoints — so a browser agent cannot trigger elevated driver changes.
+
+---
+
+## Using with Antigravity & a 2nd / Virtual Display
+
+1. **Launch PC Control Bridge** via `start.bat` or `.\start.ps1` (or `.\start.ps1 -WithVirtualDisplay`) and open the launch URL in Antigravity's browser on **Monitor 1**.
+2. **Select Monitor 2 (or your Virtual Display)** from the top dropdown (auto-selected if a virtual display is active).
+3. **Enable the Grid & Coords toggles** if you want visual `(x, y)` reference lines on the preview.
+4. **Click `PAUSED — CLICK TO RESUME`** when you are ready to grant mouse & keyboard control. Hit **`Ctrl+Alt+F12`**, **`Pause`**, or the big red **`STOP / PAUSE CONTROL`** button at any moment to instantly lock all input.
 
 ---
 
@@ -95,7 +114,8 @@ Authenticate API calls using the session cookie or the `X-Session-Token: <token>
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/monitors` | List connected physical & virtual monitors (resolution, virtual offset, DPI, scale %) |
+| `GET` | `/api/monitors` | List connected physical & virtual monitors (resolution, virtual offset, DPI, scale %, `is_virtual`) |
+| `GET` | `/api/vdd` | Inspect optional Windows Virtual Display Driver (VDD/Sunshine/Parsec) status (read-only) |
 | `GET` | `/api/screenshot` | Capture JPEG/PNG screenshot (`monitor_id`, `format`, `quality`, `grid=true\|false`) |
 | `GET` | `/api/stream` | Live MJPEG video stream (`monitor_id`, `fps`, `quality`) |
 | `GET` | `/api/status` | Server status, Kill Switch state, and current OS cursor position |
@@ -142,7 +162,7 @@ PC Control Bridge grants full local mouse and keyboard control on your Windows s
 
 1. **Cloner et lancer** : double-cliquez sur `start.bat` (ou exécutez `.\start.ps1` dans PowerShell). Le script crée `.venv`, installe les dépendances et démarre le serveur uniquement sur `127.0.0.1:8765`.
 2. **Ouvrir l'interface** : copiez l'URL affichée dans la console (`http://127.0.0.1:8765/?token=...`) dans le navigateur intégré d'Antigravity.
-3. **Choisir un 2ᵉ écran ou écran virtuel Sunshine** : sélectionnez l'écran cible dans la liste en haut pour éviter l'effet miroir, puis activez la **grille** / les **coordonnées** si besoin.
+3. **Écran virtuel optionnel (Virtual Display Driver)** : si vous n'avez pas de 2ᵉ écran physique, double-cliquez sur `setup-vdd.bat` (ou lancez `.\scripts\vdd.ps1 install` puis `.\start.ps1 -WithVirtualDisplay`). L'écran virtuel est détecté et pré-sélectionné automatiquement dans l'interface pour éviter l'effet miroir.
 4. **Sécurité & Kill Switch** : le pont démarre en mode **PAUSED** (aucune action possible tant que vous ne cliquez pas sur *Resume*). À tout moment, cliquez sur **`STOP / PAUSE CONTROL`**, appuyez sur **`Ctrl+Alt+F12`** ou la touche **`Pause`**, ou déplacez votre souris dans le coin haut-gauche `(0, 0)` pour couper immédiatement le contrôle.
 
 ---

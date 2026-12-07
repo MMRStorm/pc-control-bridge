@@ -285,6 +285,27 @@
         </div>
       </section>
 
+      <!-- Optional Virtual Display Driver Card -->
+      <section class="card card-compact">
+        <div class="card-header">
+          <h2>Virtual Display</h2>
+          <span id="vdd-badge" class="vdd-badge vdd-none">Checking…</span>
+        </div>
+        <div class="vdd-row">
+          <span id="vdd-summary" class="vdd-summary">Optional 2nd virtual screen (MTT VDD / Sunshine / Parsec)</span>
+          <button id="btn-select-vdd" type="button" class="btn btn-primary btn-xs hidden">Use Virtual</button>
+        </div>
+        <details class="sub-details" id="vdd-help">
+          <summary>Optional Virtual Display Driver setup</summary>
+          <div class="details-body vdd-help-body">
+            <p class="vdd-note">Avoid mirror loops by dedicating a virtual monitor to the AI agent:</p>
+            <code class="vdd-cmd">setup-vdd.bat</code>
+            <code class="vdd-cmd">.\scripts\vdd.ps1 install</code>
+            <code class="vdd-cmd">.\start.ps1 -WithVirtualDisplay</code>
+          </div>
+        </details>
+      </section>
+
       <!-- Safety & Failsafe Settings -->
       <section class="card card-compact">
         <div class="card-header">

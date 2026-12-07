@@ -1,6 +1,8 @@
 param(
     [int]$Port = 8765,
-    [switch]$StartActive
+    [switch]$StartActive,
+    [switch]$WithVirtualDisplay,
+    [switch]$DisableVirtualDisplayOnExit
 )
 
 $ErrorActionPreference = "Stop"
@@ -67,5 +69,23 @@ if ($StartActive) {
     $env:PCB_START_PAUSED = "false"
 }
 
+$VddScript = Join-Path $PSScriptRoot "scripts\vdd.ps1"
+if ($WithVirtualDisplay -and (Test-Path $VddScript)) {
+    Write-Host "[PC Control Bridge] Enabling optional Virtual Display Driver..." -ForegroundColor Cyan
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $VddScript -Action enable -NoPause
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[PC Control Bridge] Virtual Display Driver could not be enabled (continuing with physical monitors)." -ForegroundColor Yellow
+    } else {
+        Start-Sleep -Seconds 2
+    }
+}
+
 Write-Host "[PC Control Bridge] Starting local server on http://127.0.0.1:$Port ..." -ForegroundColor Green
-& $VenvPython -m uvicorn app.main:app --host 127.0.0.1 --port $Port
+try {
+    & $VenvPython -m uvicorn app.main:app --host 127.0.0.1 --port $Port
+} finally {
+    if ($DisableVirtualDisplayOnExit -and (Test-Path $VddScript)) {
+        Write-Host "[PC Control Bridge] Disabling optional Virtual Display Driver..." -ForegroundColor Cyan
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $VddScript -Action disable -NoPause
+    }
+}

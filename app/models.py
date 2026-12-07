@@ -15,6 +15,7 @@ class MonitorInfo(BaseModel):
     device_name: str = Field("", description="Windows device identifier (e.g. \\\\.\\DISPLAY1)")
     adapter_name: str = Field("", description="Display adapter or virtual driver description")
     is_primary: bool = Field(False, description="Whether this is the primary Windows monitor")
+    is_virtual: bool = Field(False, description="Whether this display appears to be a Virtual Display Driver (VDD/Sunshine/Parsec)")
     left: int = Field(..., description="Virtual desktop X offset in physical pixels")
     top: int = Field(..., description="Virtual desktop Y offset in physical pixels")
     width: int = Field(..., gt=0, description="Physical width in pixels")
@@ -130,3 +131,19 @@ class StatusResponse(BaseModel):
     safety: SafetyStatus
     cursor: dict[str, int]
     monitors_count: int
+
+
+class VddDeviceInfo(BaseModel):
+    friendly_name: str
+    instance_id: str
+    status: str
+    enabled: bool
+
+
+class VddStatusResponse(BaseModel):
+    installed: bool
+    enabled: bool
+    devices: list[VddDeviceInfo]
+    active_virtual_monitor_ids: list[int]
+    config_path: str | None = None
+    install_command: str

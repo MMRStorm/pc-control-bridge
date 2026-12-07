@@ -1,0 +1,64 @@
+"""Unit tests for optional Virtual Display Driver (VDD) detection and status aggregation."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from app.models import MonitorInfo, VddDeviceInfo
+from app.vdd import get_vdd_status, is_virtual_display_name, parse_pnp_display_devices
+
+
+def test_is_virtual_display_name_matches_known_drivers() -> None:
+    assert is_virtual_display_name("Virtual Display Driver") is True
+    assert is_virtual_display_name("IddSampleDriver Device") is True
+    assert is_virtual_display_name("Parsec Virtual Display Adapter") is True
+    assert is_virtual_display_name("SudoVDA Virtual Display") is True
+    assert is_virtual_display_name("MttVDD") is True
+    assert is_virtual_display_name("NVIDIA GeForce RTX 4080") is False
+    assert is_virtual_display_name("AMD Radeon RX 6900 XT") is False
+
+
+def test_parse_pnp_display_devices_handles_enabled_and_disabled() -> None:
+    raw = [
+        {"FriendlyName": "AMD Radeon RX 6900 XT", "InstanceId": r"PCI\VEN_1002", "Status": "OK", "Problem": 0},
+        {"FriendlyName": "Virtual Display Driver", "InstanceId": r"ROOT\DISPLAY\0000", "Status": "OK", "Problem": 0},
+        {"FriendlyName": "Parsec Virtual Display", "InstanceId": r"ROOT\DISPLAY\0001", "Status": "Error", "Problem": 22},
+    ]
+    parsed = parse_pnp_display_devices(raw)
+    assert len(parsed) == 2
+    assert parsed[0].friendly_name == "Virtual Display Driver"
+    assert parsed[0].enabled is True
+    assert parsed[1].friendly_name == "Parsec Virtual Display"
+    assert parsed[1].enabled is False
+    assert parsed[1].status == "Disabled"
+
+
+def test_get_vdd_status_combines_devices_and_active_monitors() -> None:
+    monitors = [
+        MonitorInfo(id=1, name="Monitor 1 — Primary", left=0, top=0, width=1920, height=1080, is_primary=True, is_virtual=False),
+        MonitorInfo(id=2, name="Monitor 2 — Virtual (VDD)", left=1920, top=0, width=1920, height=1080, is_primary=False, is_virtual=True),
+    ]
+    devices = [
+        VddDeviceInfo(
+            friendly_name="Virtual Display Driver",
+            instance_id=r"ROOT\DISPLAY\0000",
+            status="OK",
+            enabled=True,
+        )
+    ]
+    st = get_vdd_status(monitors, devices=devices, config_path=Path("nonexistent_vdd_settings.xml"))
+    assert st.installed is True
+    assert st.enabled is True
+    assert st.active_virtual_monitor_ids == [2]
+    assert st.config_path is None
+    assert "VirtualDrivers.Virtual-Display-Driver" in st.install_command
+
+
+def test_get_vdd_status_when_not_installed() -> None:
+    monitors = [
+        MonitorInfo(id=1, name="Monitor 1 — Primary", left=0, top=0, width=1920, height=1080, is_primary=True, is_virtual=False),
+    ]
+    st = get_vdd_status(monitors, devices=[], config_path=Path("nonexistent_vdd_settings.xml"))
+    assert st.installed is False
+    assert st.enabled is False
+    assert st.active_virtual_monitor_ids == []
