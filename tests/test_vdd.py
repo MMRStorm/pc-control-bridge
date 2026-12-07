@@ -94,3 +94,18 @@ def test_get_vdd_status_when_not_installed() -> None:
     assert st.installed is False
     assert st.enabled is False
     assert st.active_virtual_monitor_ids == []
+
+
+def test_vdd_toggle_encoded_command_preserves_confirm_false_and_pnputil_fallback() -> None:
+    import base64
+    from app.vdd import _build_vdd_toggle_encoded_command
+
+    encoded_off = _build_vdd_toggle_encoded_command(False, r"ROOT\DISPLAY\0002", r"C:\Temp\err.txt")
+    decoded_off = base64.b64decode(encoded_off).decode("utf-16-le")
+    assert "Disable-PnpDevice -InstanceId $id -Confirm:$false" in decoded_off
+    assert "pnputil.exe /disable-device $id" in decoded_off
+
+    encoded_on = _build_vdd_toggle_encoded_command(True, r"ROOT\DISPLAY\0002", r"C:\Temp\err.txt")
+    decoded_on = base64.b64decode(encoded_on).decode("utf-16-le")
+    assert "Enable-PnpDevice -InstanceId $id -Confirm:$false" in decoded_on
+    assert "pnputil.exe /enable-device $id" in decoded_on

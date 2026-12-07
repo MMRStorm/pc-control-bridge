@@ -11,14 +11,17 @@ Features:
 
 from __future__ import annotations
 
+import base64
 import ctypes
 from ctypes import wintypes
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -230,6 +233,28 @@ def set_virtual_monitor_resolution(monitor: MonitorInfo, width: int, height: int
         )
 
 
+def _build_vdd_toggle_encoded_command(enable: bool, safe_id: str, err_file: str) -> str:
+    """Build a UTF-16LE base64 PowerShell command immune to quoting and $false expansion."""
+    cmdlet = "Enable-PnpDevice" if enable else "Disable-PnpDevice"
+    pnp_flag = "/enable-device" if enable else "/disable-device"
+    safe_err = err_file.replace("'", "''")
+    script = (
+        "$ErrorActionPreference = 'Stop'\n"
+        f"$id = '{safe_id}'\n"
+        "try {\n"
+        f"    {cmdlet} -InstanceId $id -Confirm:$false -ErrorAction Stop\n"
+        "    exit 0\n"
+        "} catch {\n"
+        "    $primaryErr = $_.Exception.Message\n"
+        f"    $pnpOut = & pnputil.exe {pnp_flag} $id 2>&1 | Out-String\n"
+        "    if ($LASTEXITCODE -eq 0) { exit 0 }\n"
+        f"    Set-Content -LiteralPath '{safe_err}' -Value ($primaryErr + ' | pnputil: ' + $pnpOut.Trim()) -Encoding UTF8\n"
+        "    exit 1\n"
+        "}\n"
+    )
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
 def set_vdd_enabled(enable: bool, *, instance_id: str | None = None) -> VddDeviceInfo:
     """Enable or disable the Virtual Display Driver PnP device (triggers standard Windows UAC if non-admin)."""
     if sys.platform != "win32":
@@ -250,7 +275,6 @@ def set_vdd_enabled(enable: bool, *, instance_id: str | None = None) -> VddDevic
             raise RuntimeError("No toggleable Virtual Display Driver device found.")
         safe_id = validate_instance_id(target.instance_id)
 
-    cmdlet = "Enable-PnpDevice" if enable else "Disable-PnpDevice"
     # Check if already elevated; otherwise invoke standard Windows UAC RunAs prompt
     is_admin = False
     try:
@@ -258,35 +282,52 @@ def set_vdd_enabled(enable: bool, *, instance_id: str | None = None) -> VddDevic
     except OSError:
         is_admin = False
 
-    inner_cmd = f"{cmdlet} -InstanceId '{safe_id}' -Confirm:$false"
-    if is_admin:
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", inner_cmd],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    else:
-        elev_script = (
-            "$p = Start-Process -FilePath 'powershell.exe' "
-            f"-ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-Command',\"{inner_cmd}\") "
-            "-Verb RunAs -Wait -PassThru; exit $p.ExitCode"
-        )
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", elev_script],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+    err_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(prefix="pcb_vdd_", suffix=".txt", delete=False) as tf:
+            err_path = tf.name
 
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(
-            f"Failed to {'enable' if enable else 'disable'} {target.friendly_name} "
-            f"(UAC cancelled or error code {proc.returncode}): {err[:160]}"
-        )
+        encoded_cmd = _build_vdd_toggle_encoded_command(enable, safe_id, err_path)
+        if is_admin:
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded_cmd],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+        else:
+            elev_script = (
+                "$p = Start-Process -FilePath 'powershell.exe' "
+                f"-ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-EncodedCommand','{encoded_cmd}') "
+                "-Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+            )
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", elev_script],
+                capture_output=True,
+                text=True,
+                timeout=35,
+                check=False,
+            )
+
+        if proc.returncode != 0:
+            inner_err = ""
+            if err_path and os.path.exists(err_path):
+                try:
+                    inner_err = Path(err_path).read_text(encoding="utf-8", errors="replace").strip()
+                except OSError:
+                    inner_err = ""
+            err = inner_err or (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(
+                f"Failed to {'enable' if enable else 'disable'} {target.friendly_name} "
+                f"(UAC cancelled or error code {proc.returncode}): {err[:220]}"
+            )
+    finally:
+        if err_path and os.path.exists(err_path):
+            try:
+                os.unlink(err_path)
+            except OSError:
+                pass
 
     time.sleep(1.5)
     refreshed = query_pnp_vdd_devices()
