@@ -57,6 +57,8 @@ class SafetyController:
         start_paused: bool = True,
         failsafe_enabled: bool = True,
         corner_failsafe_enabled: bool = True,
+        locked_monitor_id: int | None = None,
+        clipboard_enabled: bool = False,
         max_log_entries: int = 200,
         enable_background_watchers: bool = True,
         cursor_provider: Callable[[], tuple[int, int] | None] = get_cursor_position_checked,
@@ -68,6 +70,8 @@ class SafetyController:
         self._pause_reason: str = "Started in Safe Mode (click Resume to arm control)" if start_paused else ""
         self._failsafe_enabled: bool = failsafe_enabled
         self._corner_failsafe_enabled: bool = corner_failsafe_enabled
+        self._locked_monitor_id: int | None = locked_monitor_id
+        self._clipboard_enabled: bool = clipboard_enabled
         self._enable_background_watchers: bool = enable_background_watchers
         self._cursor_provider = cursor_provider
 
@@ -134,6 +138,8 @@ class SafetyController:
                 pause_reason=self._pause_reason,
                 failsafe_enabled=self._failsafe_enabled,
                 corner_failsafe_enabled=self._corner_failsafe_enabled,
+                locked_monitor_id=self._locked_monitor_id,
+                clipboard_enabled=self._clipboard_enabled,
                 hotkeys_registered=list(self._hotkeys_registered),
             )
 
@@ -174,28 +180,41 @@ class SafetyController:
         *,
         failsafe_enabled: bool | None = None,
         corner_failsafe_enabled: bool | None = None,
+        locked_monitor_id: int | None = None,
+        clipboard_enabled: bool | None = None,
     ) -> SafetyStatus:
         with self._state_lock:
             if failsafe_enabled is not None:
                 self._failsafe_enabled = failsafe_enabled
             if corner_failsafe_enabled is not None:
                 self._corner_failsafe_enabled = corner_failsafe_enabled
+            if locked_monitor_id is not None:
+                self._locked_monitor_id = None if locked_monitor_id <= 0 else int(locked_monitor_id)
+            if clipboard_enabled is not None:
+                self._clipboard_enabled = clipboard_enabled
             status = self.get_status()
 
+        lock_str = f"#{status.locked_monitor_id}" if status.locked_monitor_id else "off"
         self.record_log(
             category="safety",
             action="config_updated",
             details=(
-                f"takeover_failsafe={status.failsafe_enabled}, "
-                f"corner_failsafe={status.corner_failsafe_enabled}"
+                f"takeover={status.failsafe_enabled}, corner={status.corner_failsafe_enabled}, "
+                f"monitor_lock={lock_str}, clipboard={status.clipboard_enabled}"
             ),
             status="ok",
         )
         self._broadcast({"type": "safety", "data": status.model_dump()})
         return status
 
-    def assert_allowed(self, category: Literal["mouse", "keyboard"], action: str, details: str, monitor_id: int | None = None) -> None:
-        """Raise ControlPausedError (and log blocked event) if the Kill Switch is active."""
+    def assert_allowed(
+        self,
+        category: Literal["mouse", "keyboard", "system"],
+        action: str,
+        details: str,
+        monitor_id: int | None = None,
+    ) -> None:
+        """Raise ControlPausedError if Kill Switch is active OR target monitor violates Monitor Lock."""
         with self._state_lock:
             if self._paused:
                 reason = self._pause_reason or "Control is paused"
@@ -207,6 +226,26 @@ class SafetyController:
                     status="blocked",
                 )
                 raise ControlPausedError(reason)
+
+            if self._locked_monitor_id is not None and monitor_id is not None and monitor_id != self._locked_monitor_id:
+                reason = f"Monitor Lock active: agent restricted to Monitor #{self._locked_monitor_id} only (blocked Monitor #{monitor_id})"
+                self.record_log(
+                    category=category,
+                    action=action,
+                    details=f"Blocked ({reason}): {details}",
+                    monitor_id=monitor_id,
+                    status="blocked",
+                )
+                raise ControlPausedError(reason)
+
+    def assert_clipboard_allowed(self, action: str) -> None:
+        """Require BOTH control armed AND explicit opt-in clipboard_enabled."""
+        with self._state_lock:
+            if not self._clipboard_enabled:
+                reason = "Clipboard access is disabled (enable opt-in Clipboard toggle in Safety Settings)"
+                self.record_log(category="safety", action=action, details=f"Blocked: {reason}", status="blocked")
+                raise ControlPausedError(reason)
+        self.assert_allowed("system", action, f"Clipboard {action}")
 
     def assert_not_aborted(self, expected_pos: tuple[int, int] | None = None) -> None:
         """Called mid-action (during drag/type) to abort immediately on pause or human mouse takeover."""

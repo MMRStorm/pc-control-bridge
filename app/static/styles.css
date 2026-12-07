@@ -665,6 +665,15 @@ body {
   padding-top: 6px;
 }
 
+.sub-details-plain {
+  border-top: none;
+  padding-top: 0;
+}
+
+.win-list-web {
+  max-height: 130px;
+}
+
 .sub-details summary {
   cursor: pointer;
   font-size: 12px;

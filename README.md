@@ -1,5 +1,6 @@
 # PC Control Bridge
 
+[![CI](https://github.com/MMRStorm/pc-control-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/MMRStorm/pc-control-bridge/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#)
 [![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](#)
@@ -136,16 +137,24 @@ Authenticate API calls using the session cookie or the `X-Session-Token: <token>
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/monitors` | List connected physical & virtual monitors (resolution, virtual offset, DPI, scale %, `is_virtual`) |
-| `GET` | `/api/vdd` | Inspect optional Windows Virtual Display Driver (VDD/Sunshine/Parsec) status (read-only) |
-| `GET` | `/api/screenshot` | Capture JPEG/PNG screenshot (`monitor_id`, `format`, `quality`, `grid=true\|false`) |
+| `GET` | `/api/vdd` | Inspect optional Windows Virtual Display Driver status, primary adapter, and supported resolutions |
+| `POST` | `/api/vdd/toggle` | Enable or disable the Virtual Display Driver (triggers standard Windows UAC confirmation) |
+| `POST` | `/api/vdd/resolution` | Switch resolution on an active virtual monitor instantly (no UAC required, virtual monitors only) |
+| `GET` | `/api/screenshot` | Capture JPEG/PNG screenshot (`monitor_id`, `format`, `quality`, `grid`, optional `crop_x/y/w/h` zoom) |
+| `POST` | `/api/screen/wait-change` | Wait until the target monitor visually changes (saves tokens vs manual polling) |
 | `GET` | `/api/stream` | Live MJPEG video stream (`monitor_id`, `fps`, `quality`) |
-| `GET` | `/api/status` | Server status, Kill Switch state, and current OS cursor position |
+| `GET` | `/api/status` | Server status, Kill Switch, Monitor Lock, and current OS cursor position |
 | `POST` | `/api/mouse/move` | Move cursor to monitor-local physical pixels `(x, y)` |
 | `POST` | `/api/mouse/click` | Click or press-and-hold (`left` / `right` / `middle`, `clicks=1..3`, `hold_ms=0..10000`) at `(x, y)` |
 | `POST` | `/api/mouse/drag` | Smooth drag-and-drop from `(start_x, start_y)` to `(end_x, end_y)` (`duration_ms`) |
 | `POST` | `/api/mouse/scroll` | Vertical/horizontal scroll (`delta_y`, `delta_x`, optional `(x, y)`) |
+| `POST` | `/api/actions/batch` | Execute up to 20 mouse/keyboard/wait actions atomically with per-step Kill Switch & Monitor Lock checks |
 | `POST` | `/api/keyboard/type` | Type arbitrary Unicode text (`AZERTY`/`QWERTY`/accents safe, optional `press_enter`) |
 | `POST` | `/api/keyboard/hotkey` | Send/hold special keys or shortcuts (e.g. `["ctrl", "c"]`, `["w"]`, `hold_ms=0..10000`) |
+| `GET` | `/api/windows` | List visible top-level Windows apps (`hwnd`, `title`, `process_name`, `monitor_id`) |
+| `POST` | `/api/windows/focus` | Restore and focus a window by `hwnd` |
+| `POST` | `/api/windows/move` | Move an open window directly onto a target monitor (e.g. Virtual Display) |
+| `GET` / `POST` | `/api/clipboard` | Read/write Windows clipboard text (disabled by default — requires opt-in Safety toggle + armed control) |
 | `POST` | `/api/safety/pause` | Engage Kill Switch immediately (blocks all input with `HTTP 423 Locked`) |
 | `POST` | `/api/safety/resume` | Disengage Kill Switch and arm control |
 | `POST` | `/api/safety/config` | Toggle human mouse-takeover and corner `(0, 0)` failsafes |

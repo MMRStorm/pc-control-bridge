@@ -38,6 +38,7 @@ from mcp.server.stdio import stdio_server
 from pydantic import AnyUrl
 
 from app import __version__
+from app.batch import execute_batch_steps
 from app.capture import (
     ScreenCaptureService,
     get_cursor_position,
@@ -45,8 +46,16 @@ from app.capture import (
     monitor_to_virtual,
 )
 from app.input_win32 import InputAbortedError, Win32InputController
+from app.models import BatchStep
 from app.safety import ControlPausedError, SafetyController
 from app.vdd import get_vdd_status, set_vdd_enabled, set_virtual_monitor_resolution
+from app.windows_win32 import (
+    focus_window,
+    get_clipboard_text,
+    list_windows,
+    move_window_to_monitor,
+    set_clipboard_text,
+)
 
 # Log ONLY to stderr — stdout is reserved exclusively for MCP JSON-RPC frames
 logging.basicConfig(
@@ -122,10 +131,10 @@ def _build_tool_definitions() -> list[types.Tool]:
         ),
         types.Tool(
             name="take_screenshot",
-            title="Capture Monitor Screenshot",
+            title="Capture Monitor Screenshot (Full or Zoomed Crop)",
             description=(
-                "Capture a screenshot of the selected Windows monitor and return it as an image for visual "
-                "inspection. Enable grid=true to overlay physical pixel coordinates for accurate targeting."
+                "Capture a screenshot of the selected Windows monitor (or zoomed sub-region via region) "
+                "and return it as an image. Enable grid=true to overlay true monitor-local physical pixel coordinates."
             ),
             inputSchema={
                 "type": "object",
@@ -134,7 +143,133 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "grid": {"type": "boolean", "default": True},
                     "quality": {"type": "integer", "minimum": 25, "maximum": 95, "default": 80},
                     "max_width": {"type": "integer", "minimum": 320, "maximum": 3840, "default": 1280},
+                    "region": {
+                        "type": "object",
+                        "description": "Optional zoom crop in monitor-local physical pixels (saves tokens & increases clarity).",
+                        "required": ["x", "y", "width", "height"],
+                        "properties": {
+                            "x": {"type": "integer", "minimum": 0},
+                            "y": {"type": "integer", "minimum": 0},
+                            "width": {"type": "integer", "minimum": 32},
+                            "height": {"type": "integer", "minimum": 32},
+                        },
+                        "additionalProperties": False,
+                    },
                 },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="wait_for_screen_change",
+            title="Wait for Screen Change",
+            description=(
+                "Wait until the target monitor visually changes (e.g. app finished loading) or timeout expires, "
+                "then return the updated screenshot directly (saves tokens compared to polling manually)."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "monitor_id": {"type": "integer", "minimum": 1, "default": 1},
+                    "timeout_s": {"type": "number", "minimum": 0.5, "maximum": 20.0, "default": 6.0},
+                    "threshold": {"type": "number", "minimum": 0.2, "maximum": 50.0, "default": 2.0},
+                    "grid": {"type": "boolean", "default": True},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="batch_actions",
+            title="Execute Batch Mouse & Keyboard Actions",
+            description=(
+                "Execute a short sequence of up to 20 mouse/keyboard/wait actions in a single MCP call "
+                "(e.g. click -> wait -> type + Enter), checking Kill Switch & Monitor Lock before every step."
+            ),
+            inputSchema={
+                "type": "object",
+                "required": ["steps"],
+                "properties": {
+                    "monitor_id": {"type": "integer", "minimum": 1, "default": 1},
+                    "steps": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "items": {
+                            "type": "object",
+                            "required": ["type"],
+                            "properties": {
+                                "type": {"type": "string", "enum": ["move", "click", "drag", "scroll", "type", "hotkey", "wait"]},
+                                "monitor_id": {"type": "integer", "minimum": 1},
+                                "x": {"type": "integer", "minimum": 0},
+                                "y": {"type": "integer", "minimum": 0},
+                                "start_x": {"type": "integer", "minimum": 0},
+                                "start_y": {"type": "integer", "minimum": 0},
+                                "end_x": {"type": "integer", "minimum": 0},
+                                "end_y": {"type": "integer", "minimum": 0},
+                                "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                                "clicks": {"type": "integer", "minimum": 1, "maximum": 3},
+                                "hold_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+                                "duration_ms": {"type": "integer", "minimum": 20, "maximum": 3000},
+                                "delta_y": {"type": "integer", "minimum": -20, "maximum": 20},
+                                "delta_x": {"type": "integer", "minimum": -20, "maximum": 20},
+                                "text": {"type": "string", "maxLength": 4000},
+                                "interval_ms": {"type": "integer", "minimum": 0, "maximum": 200},
+                                "press_enter": {"type": "boolean"},
+                                "keys": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 6},
+                                "wait_ms": {"type": "integer", "minimum": 10, "maximum": 5000},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="list_windows",
+            title="List Open Windows",
+            description="List visible top-level Windows apps (hwnd, title, process_name, monitor_id, minimized/maximized).",
+            inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
+        ),
+        types.Tool(
+            name="focus_window",
+            title="Focus Window",
+            description="Restore and focus a top-level Windows window by HWND (requires control armed).",
+            inputSchema={
+                "type": "object",
+                "required": ["hwnd"],
+                "properties": {"hwnd": {"type": "integer", "minimum": 1}},
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="move_window_to_monitor",
+            title="Move Window to Monitor",
+            description="Move an open window (e.g. Steam, Notepad, Chrome) directly onto a target monitor such as your Virtual Display.",
+            inputSchema={
+                "type": "object",
+                "required": ["hwnd", "monitor_id"],
+                "properties": {
+                    "hwnd": {"type": "integer", "minimum": 1},
+                    "monitor_id": {"type": "integer", "minimum": 1},
+                    "maximize": {"type": "boolean", "default": True},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="clipboard_get",
+            title="Read Windows Clipboard (Opt-In)",
+            description="Read Unicode text from the Windows clipboard. Blocked unless the user enabled Clipboard opt-in AND armed control.",
+            inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
+        ),
+        types.Tool(
+            name="clipboard_set",
+            title="Write Windows Clipboard (Opt-In)",
+            description="Write Unicode text to the Windows clipboard for instant pasting. Blocked unless Clipboard opt-in is enabled AND control is armed.",
+            inputSchema={
+                "type": "object",
+                "required": ["text"],
+                "properties": {"text": {"type": "string", "maxLength": 16000}},
                 "additionalProperties": False,
             },
         ),
@@ -292,13 +427,31 @@ def _build_tool_definitions() -> list[types.Tool]:
         ),
         types.Tool(
             name="app_update_safety_config",
-            title="Update Failsafe Settings (UI Only)",
-            description="Toggle human-takeover and corner failsafes from the side-pane UI.",
+            title="Update Safety, Monitor Lock & Clipboard Settings (UI Only)",
+            description="Toggle failsafes, Monitor Lock sandbox (locked_monitor_id; 0=unlock), and opt-in clipboard access from the side-pane UI.",
             inputSchema={
                 "type": "object",
                 "properties": {
                     "failsafe_enabled": {"type": "boolean"},
                     "corner_failsafe_enabled": {"type": "boolean"},
+                    "locked_monitor_id": {"type": "integer", "minimum": 0},
+                    "clipboard_enabled": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+            },
+            _meta=APP_ONLY_META,
+        ),
+        types.Tool(
+            name="app_move_window_to_monitor",
+            title="Move Window to Monitor (UI Only)",
+            description="Move an open window to a target monitor from the side-pane UI (works even while agent control is PAUSED).",
+            inputSchema={
+                "type": "object",
+                "required": ["hwnd", "monitor_id"],
+                "properties": {
+                    "hwnd": {"type": "integer", "minimum": 1},
+                    "monitor_id": {"type": "integer", "minimum": 1},
+                    "maximize": {"type": "boolean", "default": True},
                 },
                 "additionalProperties": False,
             },
@@ -461,17 +614,29 @@ class PCControlBridgeMCP:
             grid = bool(args.get("grid", True))
             quality = int(args.get("quality", 80))
             max_width = int(args.get("max_width", 1280))
+            region_arg = args.get("region")
+            region: tuple[int, int, int, int] | None = None
+            if isinstance(region_arg, dict):
+                region = (
+                    int(region_arg["x"]),
+                    int(region_arg["y"]),
+                    int(region_arg["width"]),
+                    int(region_arg["height"]),
+                )
 
             def _grab() -> tuple[bytes, str, Any, bool]:
                 mon = self.capture.get_monitor(monitor_id)
+                kwargs: dict[str, Any] = {
+                    "monitor_id": monitor_id,
+                    "fmt": "jpeg",
+                    "quality": quality,
+                    "grid": grid,
+                    "max_width": max_width,
+                }
+                if region is not None:
+                    kwargs["region"] = region
                 try:
-                    raw, ctype, m = self.capture.capture_bytes(
-                        monitor_id=monitor_id,
-                        fmt="jpeg",
-                        quality=quality,
-                        grid=grid,
-                        max_width=max_width,
-                    )
+                    raw, ctype, m = self.capture.capture_bytes(**kwargs)
                     return raw, ctype, m, False
                 except RuntimeError as exc:
                     fallback = self.capture._render_unavailable_frame(mon, str(exc), fmt="jpeg", quality=quality)
@@ -479,7 +644,7 @@ class PCControlBridgeMCP:
 
             try:
                 raw_bytes, mime_type, mon, unavailable = await asyncio.to_thread(_grab)
-            except KeyError as exc:
+            except (KeyError, ValueError) as exc:
                 return self._error_result(str(exc))
 
             b64 = base64.b64encode(raw_bytes).decode("ascii")
@@ -490,12 +655,18 @@ class PCControlBridgeMCP:
                 "native_height": mon.height,
                 "scale_percent": mon.scale_percent,
                 "grid": grid,
+                "region": region_arg,
                 "capture_unavailable": unavailable,
             }
+            region_note = (
+                f" [ZOOMED CROP x={region[0]}..{region[0]+region[2]-1}, y={region[1]}..{region[1]+region[3]-1}]"
+                if region
+                else ""
+            )
             note = (
                 f"Captured Monitor #{mon.id} ({mon.name}, native {mon.width}x{mon.height}, "
-                f"{mon.scale_percent}% DPI, grid={'on' if grid else 'off'}). "
-                f"Use native coordinates 0..{mon.width - 1} x 0..{mon.height - 1}."
+                f"{mon.scale_percent}% DPI, grid={'on' if grid else 'off'}){region_note}. "
+                f"Coordinates remain in true monitor-local pixels 0..{mon.width - 1} x 0..{mon.height - 1}."
             )
             if unavailable:
                 note = (
@@ -508,6 +679,151 @@ class PCControlBridgeMCP:
                     types.TextContent(type="text", text=note),
                 ],
                 structuredContent=meta_info,
+                isError=False,
+            )
+
+        if name == "wait_for_screen_change":
+            monitor_id = int(args.get("monitor_id", self.selected_monitor_id))
+            timeout_s = float(args.get("timeout_s", 6.0))
+            threshold = float(args.get("threshold", 2.0))
+            grid = bool(args.get("grid", True))
+            try:
+                changed, elapsed_ms, diff_score = await asyncio.to_thread(
+                    self.capture.wait_for_screen_change,
+                    monitor_id=monitor_id,
+                    timeout_s=timeout_s,
+                    threshold=threshold,
+                )
+                raw_bytes, mime_type, mon = await asyncio.to_thread(
+                    self.capture.capture_bytes,
+                    monitor_id=monitor_id,
+                    fmt="jpeg",
+                    quality=80,
+                    grid=grid,
+                    max_width=1280,
+                )
+            except (KeyError, ValueError, RuntimeError) as exc:
+                return self._error_result(str(exc))
+
+            b64 = base64.b64encode(raw_bytes).decode("ascii")
+            status_txt = (
+                f"Screen changed on Monitor #{monitor_id} after {elapsed_ms}ms (diff={diff_score})."
+                if changed
+                else f"No visual change detected on Monitor #{monitor_id} within {elapsed_ms}ms (diff={diff_score})."
+            )
+            return types.CallToolResult(
+                content=[
+                    types.ImageContent(type="image", data=b64, mimeType=mime_type),
+                    types.TextContent(type="text", text=status_txt),
+                ],
+                structuredContent={
+                    "changed": changed,
+                    "elapsed_ms": elapsed_ms,
+                    "diff_score": diff_score,
+                    "monitor_id": mon.id,
+                },
+                isError=False,
+            )
+
+        if name == "batch_actions":
+            default_mon = int(args.get("monitor_id", self.selected_monitor_id))
+            try:
+                parsed_steps = [BatchStep.model_validate(s) for s in args["steps"]]
+                executed_details = await asyncio.to_thread(
+                    execute_batch_steps,
+                    steps=parsed_steps,
+                    default_monitor_id=default_mon,
+                    capture=self.capture,
+                    win_input=self.win_input,
+                    safety=self.safety,
+                )
+            except (ControlPausedError, InputAbortedError) as exc:
+                return self._error_result(f"PAUSED: {exc}")
+            except (KeyError, ValueError) as exc:
+                return self._error_result(str(exc))
+
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=f"Executed {len(executed_details)} batch step(s): " + " -> ".join(executed_details))],
+                structuredContent={"ok": True, "executed": len(executed_details), "details": executed_details},
+                isError=False,
+            )
+
+        if name == "list_windows":
+            monitors = await asyncio.to_thread(self.capture.list_monitors)
+            wins = await asyncio.to_thread(list_windows, monitors)
+            data = {"windows": [w.model_dump() for w in wins]}
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=json.dumps(data, indent=2))],
+                structuredContent=data,
+                isError=False,
+            )
+
+        if name == "focus_window":
+            hwnd = int(args["hwnd"])
+            details = f"Focus window hwnd={hwnd}"
+            try:
+                await asyncio.to_thread(self.safety.assert_allowed, "system", "focus_window", details)
+                await asyncio.to_thread(focus_window, hwnd)
+            except ControlPausedError as exc:
+                return self._error_result(f"PAUSED: {exc}")
+            except (ValueError, RuntimeError) as exc:
+                return self._error_result(str(exc))
+            self.safety.record_log(category="system", action="focus_window", details=details)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=details)],
+                structuredContent={"ok": True, "hwnd": hwnd},
+                isError=False,
+            )
+
+        if name == "move_window_to_monitor":
+            hwnd = int(args["hwnd"])
+            monitor_id = int(args["monitor_id"])
+            maximize = bool(args.get("maximize", True))
+            details = f"Move window hwnd={hwnd} to monitor {monitor_id} (maximize={maximize})"
+            try:
+                await asyncio.to_thread(self.safety.assert_allowed, "system", "move_window", details, monitor_id)
+                mon = await asyncio.to_thread(self.capture.get_monitor, monitor_id)
+                await asyncio.to_thread(move_window_to_monitor, hwnd, mon, maximize=maximize)
+            except ControlPausedError as exc:
+                return self._error_result(f"PAUSED: {exc}")
+            except (KeyError, ValueError, RuntimeError) as exc:
+                return self._error_result(str(exc))
+            self.safety.record_log(category="system", action="move_window", details=details, monitor_id=monitor_id)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=details)],
+                structuredContent={"ok": True, "hwnd": hwnd, "monitor_id": monitor_id},
+                isError=False,
+            )
+
+        if name == "clipboard_get":
+            try:
+                self.safety.assert_clipboard_allowed("clipboard_get")
+                text = await asyncio.to_thread(get_clipboard_text)
+            except ControlPausedError as exc:
+                return self._error_result(f"BLOCKED: {exc}")
+            except RuntimeError as exc:
+                return self._error_result(str(exc))
+            self.safety.record_log(category="system", action="clipboard_get", details=f"Read clipboard ({len(text)} chars)")
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=text)],
+                structuredContent={"text": text},
+                isError=False,
+            )
+
+        if name == "clipboard_set":
+            text = str(args["text"])
+            try:
+                self.safety.assert_clipboard_allowed("clipboard_set")
+                await asyncio.to_thread(set_clipboard_text, text)
+            except ControlPausedError as exc:
+                return self._error_result(f"BLOCKED: {exc}")
+            except (ValueError, RuntimeError) as exc:
+                return self._error_result(str(exc))
+            details = f"Set clipboard ({len(text)} chars)"
+            self.safety.record_log(category="system", action="clipboard_set", details=details)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=details)],
+                structuredContent={"ok": True, "length": len(text)},
                 isError=False,
             )
 
@@ -778,10 +1094,30 @@ class PCControlBridgeMCP:
             st = self.safety.update_config(
                 failsafe_enabled=args.get("failsafe_enabled"),
                 corner_failsafe_enabled=args.get("corner_failsafe_enabled"),
+                locked_monitor_id=args.get("locked_monitor_id"),
+                clipboard_enabled=args.get("clipboard_enabled"),
             ).model_dump()
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text="Safety config updated")],
                 structuredContent={"safety": st},
+                isError=False,
+            )
+
+        if name == "app_move_window_to_monitor":
+            hwnd = int(args["hwnd"])
+            monitor_id = int(args["monitor_id"])
+            maximize = bool(args.get("maximize", True))
+            try:
+                mon = await asyncio.to_thread(self.capture.get_monitor, monitor_id)
+                await asyncio.to_thread(move_window_to_monitor, hwnd, mon, maximize=maximize)
+            except (KeyError, ValueError, RuntimeError) as exc:
+                return self._error_result(str(exc))
+            details = f"Moved window hwnd={hwnd} to Monitor #{monitor_id}"
+            self.safety.record_log(category="system", action="move_window", details=details, monitor_id=monitor_id)
+            snap = await asyncio.to_thread(self._build_panel_snapshot, monitor_id, refresh_vdd=False)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=details)],
+                structuredContent=snap,
                 isError=False,
             )
 

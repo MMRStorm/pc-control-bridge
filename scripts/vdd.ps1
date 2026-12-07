@@ -113,7 +113,26 @@ switch ($Action) {
             Write-Host "[VDD] winget exited with code $LASTEXITCODE." -ForegroundColor Yellow
             exit $LASTEXITCODE
         }
-        Write-Host "[VDD] Installation finished. Tip: open Windows Display Settings -> Extend these displays (100% scale recommended)." -ForegroundColor Green
+        Write-Host "[VDD] Installation finished. Looking for VDD Control.exe..." -ForegroundColor Green
+        $pkg = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\VirtualDrivers.Virtual-Display-Driver*" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($pkg) {
+            $exe = Join-Path $pkg.FullName "VDD Control.exe"
+            if (Test-Path $exe) {
+                try {
+                    $lnkPath = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\VDD Control.lnk"
+                    $ws = New-Object -ComObject WScript.Shell
+                    $sc = $ws.CreateShortcut($lnkPath)
+                    $sc.TargetPath = $exe
+                    $sc.WorkingDirectory = $pkg.FullName
+                    $sc.Description = "Virtual Display Driver Control (MTT VDD)"
+                    $sc.Save()
+                    Write-Host "[VDD] Added 'VDD Control' shortcut to Windows Start Menu." -ForegroundColor Cyan
+                } catch {}
+                Write-Host "[VDD] Launching VDD Control.exe -> click 'Install Driver' to attach your virtual monitor." -ForegroundColor Cyan
+                Start-Process -FilePath $exe -WorkingDirectory $pkg.FullName
+            }
+        }
+        Write-Host "[VDD] Tip: in Windows Display Settings, choose 'Extend these displays' (100% scale recommended)." -ForegroundColor Green
         Show-VddStatus
     }
     "enable" {

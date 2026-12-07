@@ -23,16 +23,16 @@ Use the `pc-control-bridge_pc_control_bridge` MCP server tools to inspect and sa
    - The bridge always starts in **Safe Mode (`PAUSED`)**. Only the human user can click **Resume Control** in the side pane (`app_resume_control` is app-only and intentionally inaccessible to the model).
    - If `paused` is `true`, stop and ask the user to click **Resume Control** in the PC Control Bridge side pane.
 
-3. **See Before Acting**
-   - Call `take_screenshot(monitor_id=<id>, grid=True)` to receive an image of the target monitor with a physical-pixel coordinate grid.
-   - All `(x, y)` coordinates are **monitor-local physical pixels** (`0..width-1`, `0..height-1`). Out-of-bounds coordinates are rejected to prevent spilling onto another monitor.
+3. **See Before Acting (Token-Efficient)**
+   - Call `take_screenshot(monitor_id=<id>, grid=True)` to receive an image with physical-pixel coordinates.
+   - Use `take_screenshot(monitor_id=<id>, grid=True, region={"x": ..., "y": ..., "width": ..., "height": ...})` to zoom into small UI elements at sharp resolution while saving tokens (grid labels remain in true monitor-local coordinates!).
+   - Use `wait_for_screen_change(monitor_id=<id>, timeout_s=6)` after launching an app or clicking a slow link instead of polling multiple screenshots.
 
-4. **Execute Precise Actions**
-   - Mouse: `mouse_move`, `mouse_click` (supports `button`, `clicks=1..3`, `hold_ms=0..10000`), `mouse_drag` (`duration_ms`), `mouse_scroll`.
-   - Keyboard:
-     - Use `keyboard_type(text, press_enter=...)` for any text — it uses Win32 `KEYEVENTF_UNICODE` and works identically on AZERTY, QWERTY, accents, and symbols.
-     - Use `keyboard_hotkey(keys, hold_ms=...)` for shortcuts (`["ctrl", "c"]`, `["alt", "tab"]`, `["win"]`) or held keys (`["w"]`, `hold_ms=500`).
-   - If any call returns a `PAUSED` / blocked error, stop immediately — the user engaged the Kill Switch, moved the mouse (human takeover failsafe), or a Windows UAC prompt appeared.
+4. **Window Management & Token-Saving Batches**
+   - Call `list_windows` and `move_window_to_monitor(hwnd, monitor_id=<virtual_id>, maximize=True)` to relocate an app straight onto the dedicated virtual screen cleanly.
+   - Prefer `batch_actions(monitor_id=<id>, steps=[...])` to chain short obvious sequences (e.g. click search bar -> wait 120ms -> type text + Enter) in a single MCP call (checks Kill Switch & Monitor Lock before every step).
+   - For single actions: `mouse_move`, `mouse_click` (`hold_ms=0..10000`), `mouse_drag`, `mouse_scroll`, `keyboard_type` (Unicode/AZERTY safe), `keyboard_hotkey` (`hold_ms=0..10000`), and opt-in `clipboard_get` / `clipboard_set` (only if the user enabled Clipboard in Safety settings).
+   - Respect `locked_monitor_id` if the user locked the agent to a single monitor; if any call returns `PAUSED` or `BLOCKED`, stop immediately.
 
 5. **Always Pause When Done**
    - Call `safety_pause(reason="Task completed")` as soon as you finish the requested desktop actions.

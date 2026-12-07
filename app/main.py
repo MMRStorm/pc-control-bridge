@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
+from app.batch import execute_batch_steps
 from app.capture import (
     ScreenCaptureService,
     get_cursor_position,
@@ -27,6 +28,10 @@ from app.input_win32 import InputAbortedError, Win32InputController
 from app.models import (
     ActionLogEntry,
     ActionResponse,
+    BatchActionsRequest,
+    BatchActionsResponse,
+    ClipboardRequest,
+    ClipboardResponse,
     KeyboardHotkeyRequest,
     KeyboardTypeRequest,
     LoginRequest,
@@ -41,6 +46,11 @@ from app.models import (
     VddResolutionRequest,
     VddStatusResponse,
     VddToggleRequest,
+    WaitChangeRequest,
+    WaitChangeResponse,
+    WindowFocusRequest,
+    WindowMoveRequest,
+    WindowsResponse,
 )
 from app.safety import ControlPausedError, SafetyController
 from app.security import (
@@ -54,6 +64,13 @@ from app.security import (
     is_valid_mutating_origin,
 )
 from app.vdd import get_vdd_status, set_vdd_enabled, set_virtual_monitor_resolution
+from app.windows_win32 import (
+    focus_window,
+    get_clipboard_text,
+    list_windows,
+    move_window_to_monitor,
+    set_clipboard_text,
+)
 
 logger = logging.getLogger("pc_control_bridge")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -344,21 +361,36 @@ def create_app(
         monitor_id: int = Query(1, ge=1, description="1-based monitor index"),
         format: str = Query("jpeg", pattern="^(jpeg|jpg|png)$"),
         quality: int = Query(85, ge=25, le=95),
-        grid: bool = Query(False, description="Overlay a 200px coordinate grid for AI visual targeting"),
+        grid: bool = Query(False, description="Overlay a coordinate grid for AI visual targeting"),
         max_width: int | None = Query(None, ge=320, le=7680),
+        crop_x: int | None = Query(None, ge=0, description="Optional zoom crop left X (monitor pixels)"),
+        crop_y: int | None = Query(None, ge=0, description="Optional zoom crop top Y (monitor pixels)"),
+        crop_w: int | None = Query(None, ge=32, description="Optional zoom crop width"),
+        crop_h: int | None = Query(None, ge=32, description="Optional zoom crop height"),
     ):
-        """Capture a single screenshot of the selected monitor."""
+        """Capture a single screenshot (full monitor or zoomed sub-region)."""
+        region: tuple[int, int, int, int] | None = None
+        if any(v is not None for v in (crop_x, crop_y, crop_w, crop_h)):
+            if None in (crop_x, crop_y, crop_w, crop_h):
+                raise HTTPException(status_code=422, detail="Provide all 4 crop_x, crop_y, crop_w, crop_h parameters.")
+            region = (int(crop_x), int(crop_y), int(crop_w), int(crop_h))
+
+        kwargs: dict[str, Any] = {
+            "monitor_id": monitor_id,
+            "fmt": "png" if format == "png" else "jpeg",
+            "quality": quality,
+            "grid": grid,
+            "max_width": max_width,
+        }
+        if region is not None:
+            kwargs["region"] = region
+
         try:
-            img_bytes, content_type, mon = await asyncio.to_thread(
-                capture.capture_bytes,
-                monitor_id=monitor_id,
-                fmt="png" if format == "png" else "jpeg",
-                quality=quality,
-                grid=grid,
-                max_width=max_width,
-            )
+            img_bytes, content_type, mon = await asyncio.to_thread(capture.capture_bytes, **kwargs)
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
@@ -372,6 +404,38 @@ def create_app(
                 "X-Monitor-Dpi": str(mon.dpi),
                 "Cache-Control": "no-store",
             },
+        )
+
+    @app.post("/api/screen/wait-change", response_model=WaitChangeResponse, tags=["Display"], dependencies=[Depends(require_auth)])
+    async def wait_screen_change(req: WaitChangeRequest):
+        """Wait until the selected monitor (or crop region) visually changes or timeout expires."""
+        region: tuple[int, int, int, int] | None = None
+        if any(v is not None for v in (req.crop_x, req.crop_y, req.crop_w, req.crop_h)):
+            if None in (req.crop_x, req.crop_y, req.crop_w, req.crop_h):
+                raise HTTPException(status_code=422, detail="Provide all 4 crop_x, crop_y, crop_w, crop_h parameters.")
+            region = (int(req.crop_x), int(req.crop_y), int(req.crop_w), int(req.crop_h))
+
+        try:
+            changed, elapsed_ms, diff_score = await asyncio.to_thread(
+                capture.wait_for_screen_change,
+                monitor_id=req.monitor_id,
+                timeout_s=req.timeout_s,
+                poll_interval_ms=req.poll_interval_ms,
+                threshold=req.threshold,
+                region=region,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        return WaitChangeResponse(
+            changed=changed,
+            elapsed_ms=elapsed_ms,
+            diff_score=diff_score,
+            monitor_id=req.monitor_id,
         )
 
     @app.get("/api/stream", tags=["Display"], dependencies=[Depends(require_auth)])
@@ -645,11 +709,110 @@ def create_app(
 
     @app.post("/api/safety/config", response_model=SafetyStatus, tags=["Safety"], dependencies=[Depends(require_auth)])
     async def safety_config(req: SafetyConfigRequest):
-        """Update failsafe toggles (human takeover detection and corner failsafe)."""
+        """Update failsafe toggles, Monitor Lock sandbox, and opt-in clipboard permission."""
         return safety.update_config(
             failsafe_enabled=req.failsafe_enabled,
             corner_failsafe_enabled=req.corner_failsafe_enabled,
+            locked_monitor_id=req.locked_monitor_id,
+            clipboard_enabled=req.clipboard_enabled,
         )
+
+    # ── Batch Actions, Window Manager & Opt-in Clipboard ────────────────────
+
+    @app.post("/api/actions/batch", response_model=BatchActionsResponse, tags=["Mouse"], dependencies=[Depends(require_auth)])
+    async def batch_actions(req: BatchActionsRequest):
+        """Execute up to 20 mouse/keyboard/wait steps atomically with per-step Kill Switch & Monitor Lock checks."""
+        try:
+            executed_details = await asyncio.to_thread(
+                execute_batch_steps,
+                steps=req.steps,
+                default_monitor_id=req.monitor_id,
+                capture=capture,
+                win_input=win_input,
+                safety=safety,
+            )
+        except (ControlPausedError, InputAbortedError) as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return BatchActionsResponse(executed=len(executed_details), details=executed_details)
+
+    @app.get("/api/windows", response_model=WindowsResponse, tags=["Windows"], dependencies=[Depends(require_auth)])
+    async def get_windows():
+        """List visible top-level Windows applications and which monitor each is on."""
+        monitors = await asyncio.to_thread(capture.list_monitors)
+        wins = await asyncio.to_thread(list_windows, monitors)
+        return WindowsResponse(windows=wins)
+
+    @app.post("/api/windows/focus", response_model=ActionResponse, tags=["Windows"], dependencies=[Depends(require_auth)])
+    async def focus_win(req: WindowFocusRequest):
+        """Focus/restore a top-level Windows window by HWND."""
+        details = f"Focus window hwnd={req.hwnd}"
+        try:
+            await asyncio.to_thread(safety.assert_allowed, "system", "focus_window", details)
+            await asyncio.to_thread(focus_window, req.hwnd)
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        safety.record_log(category="system", action="focus_window", details=details)
+        return ActionResponse(action="focus_window", details=details)
+
+    @app.post("/api/windows/move", response_model=ActionResponse, tags=["Windows"], dependencies=[Depends(require_auth)])
+    async def move_win(req: WindowMoveRequest):
+        """Move a top-level window straight onto the target monitor (e.g. Virtual Display)."""
+        try:
+            mon = await asyncio.to_thread(capture.get_monitor, req.monitor_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+        details = f"Move window hwnd={req.hwnd} to monitor {req.monitor_id} (maximize={req.maximize})"
+        try:
+            await asyncio.to_thread(move_window_to_monitor, req.hwnd, mon, maximize=req.maximize)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        safety.record_log(category="system", action="move_window", details=details, monitor_id=req.monitor_id)
+        return ActionResponse(action="move_window", details=details, monitor_id=req.monitor_id)
+
+    @app.get("/api/clipboard", response_model=ClipboardResponse, tags=["Clipboard"], dependencies=[Depends(require_auth)])
+    async def read_clipboard():
+        """Read Unicode text from the Windows clipboard (requires opt-in clipboard_enabled + control armed)."""
+        try:
+            safety.assert_clipboard_allowed("clipboard_get")
+            text = await asyncio.to_thread(get_clipboard_text)
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        safety.record_log(category="system", action="clipboard_get", details=f"Read clipboard ({len(text)} chars)")
+        return ClipboardResponse(text=text)
+
+    @app.post("/api/clipboard", response_model=ActionResponse, tags=["Clipboard"], dependencies=[Depends(require_auth)])
+    async def write_clipboard(req: ClipboardRequest):
+        """Write Unicode text to the Windows clipboard (requires opt-in clipboard_enabled + control armed)."""
+        try:
+            safety.assert_clipboard_allowed("clipboard_set")
+            await asyncio.to_thread(set_clipboard_text, req.text)
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        details = f"Set clipboard ({len(req.text)} chars)"
+        safety.record_log(category="system", action="clipboard_set", details=details)
+        return ActionResponse(action="clipboard_set", details=details)
 
     @app.get("/api/logs", response_model=list[ActionLogEntry], tags=["Safety"], dependencies=[Depends(require_auth)])
     async def get_logs(limit: int = Query(100, ge=1, le=200)):

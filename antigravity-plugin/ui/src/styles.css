@@ -393,6 +393,39 @@ html, body {
   color: #6ee7b7;
 }
 
+.win-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.win-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  font-size: 11px;
+}
+
+.win-meta {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.win-proc {
+  color: var(--muted);
+  font-size: 10px;
+  margin-left: 4px;
+}
+
 .log-card {
   flex: 1;
   display: flex;

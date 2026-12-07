@@ -321,6 +321,17 @@
         </details>
       </section>
 
+      <!-- Windows Mover Card -->
+      <section class="card card-compact">
+        <details class="sub-details sub-details-plain" id="windows-details">
+          <summary>Windows → Send to Selected Screen</summary>
+          <div class="details-body">
+            <button id="btn-refresh-windows" type="button" class="btn btn-secondary btn-xs">↻ Refresh Open Windows</button>
+            <div id="windows-list" class="log-list win-list-web"></div>
+          </div>
+        </details>
+      </section>
+
       <!-- Safety & Failsafe Settings -->
       <section class="card card-compact">
         <div class="card-header">
@@ -328,6 +339,14 @@
           <span id="hotkeys-badge" class="card-hint">Ctrl+Alt+F12 · Pause</span>
         </div>
         <div class="safety-toggles">
+          <label class="switch-row" for="toggle-monitor-lock">
+            <span>Lock agent to selected monitor <code id="lock-badge">Off</code></span>
+            <input id="toggle-monitor-lock" type="checkbox" />
+          </label>
+          <label class="switch-row" for="toggle-clipboard">
+            <span>Allow opt-in clipboard read/write</span>
+            <input id="toggle-clipboard" type="checkbox" />
+          </label>
           <label class="switch-row" for="toggle-failsafe">
             <span>Auto-pause on manual mouse move</span>
             <input id="toggle-failsafe" type="checkbox" checked />

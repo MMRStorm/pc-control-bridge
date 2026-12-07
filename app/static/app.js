@@ -93,6 +93,12 @@
     btnVddRes: document.getElementById("btn-vdd-res"),
     toggleFailsafe: document.getElementById("toggle-failsafe"),
     toggleCornerFailsafe: document.getElementById("toggle-corner-failsafe"),
+    toggleMonitorLock: document.getElementById("toggle-monitor-lock"),
+    toggleClipboard: document.getElementById("toggle-clipboard"),
+    lockBadge: document.getElementById("lock-badge"),
+    windowsDetails: document.getElementById("windows-details"),
+    btnRefreshWindows: document.getElementById("btn-refresh-windows"),
+    windowsList: document.getElementById("windows-list"),
     actionLog: document.getElementById("action-log"),
     clearLogsBtn: document.getElementById("clear-logs-btn"),
     toast: document.getElementById("toast"),
@@ -176,6 +182,10 @@
     }
     els.toggleFailsafe.checked = Boolean(safety.failsafe_enabled);
     els.toggleCornerFailsafe.checked = Boolean(safety.corner_failsafe_enabled);
+    els.toggleClipboard.checked = Boolean(safety.clipboard_enabled);
+    const lockedId = safety.locked_monitor_id ?? null;
+    els.toggleMonitorLock.checked = lockedId !== null;
+    els.lockBadge.textContent = lockedId !== null ? `#${lockedId}` : "Off";
   }
 
   async function toggleKillSwitch() {
@@ -906,6 +916,62 @@
       method: "POST",
       body: JSON.stringify({ corner_failsafe_enabled: els.toggleCornerFailsafe.checked }),
     }).catch(() => {});
+  });
+  els.toggleMonitorLock.addEventListener("change", () => {
+    const target = els.toggleMonitorLock.checked ? state.selectedMonitorId : 0;
+    api("/api/safety/config", {
+      method: "POST",
+      body: JSON.stringify({ locked_monitor_id: target }),
+    })
+      .then(() => showToast(target > 0 ? `Agent locked to Monitor #${target}` : "Monitor lock off"))
+      .catch(() => {});
+  });
+  els.toggleClipboard.addEventListener("change", () => {
+    api("/api/safety/config", {
+      method: "POST",
+      body: JSON.stringify({ clipboard_enabled: els.toggleClipboard.checked }),
+    }).catch(() => {});
+  });
+
+  async function refreshWindows() {
+    try {
+      const data = await api("/api/windows");
+      els.windowsList.replaceChildren();
+      for (const w of data.windows || []) {
+        const row = document.createElement("div");
+        row.style.display = "flex";
+        row.style.justifyContent = "space-between";
+        row.style.alignItems = "center";
+        row.style.gap = "6px";
+        row.style.padding = "3px 5px";
+        const label = document.createElement("span");
+        label.style.overflow = "hidden";
+        label.style.textOverflow = "ellipsis";
+        label.style.whiteSpace = "nowrap";
+        label.textContent = `${w.title} [${w.monitor_id ? "#" + w.monitor_id : "min"}]`;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-primary btn-xs";
+        btn.textContent = `→ #${state.selectedMonitorId}`;
+        btn.addEventListener("click", () => {
+          api("/api/windows/move", {
+            method: "POST",
+            body: JSON.stringify({ hwnd: w.hwnd, monitor_id: state.selectedMonitorId, maximize: true }),
+          })
+            .then(() => showToast(`Moved window → #${state.selectedMonitorId}`))
+            .catch(() => {});
+        });
+        row.append(label, btn);
+        els.windowsList.appendChild(row);
+      }
+    } catch {
+      // Handled by api()
+    }
+  }
+
+  els.btnRefreshWindows.addEventListener("click", refreshWindows);
+  els.windowsDetails.addEventListener("toggle", () => {
+    if (els.windowsDetails.open) refreshWindows();
   });
 
   els.clearLogsBtn.addEventListener("click", () => {

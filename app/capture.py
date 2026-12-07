@@ -238,28 +238,48 @@ def virtual_to_monitor(monitor: MonitorInfo, abs_x: int, abs_y: int) -> tuple[in
     return None
 
 
-def _draw_coordinate_grid(image: Image.Image, step: int = 200) -> Image.Image:
-    """Draw a semi-transparent coordinate grid directly onto a PIL image (for API screenshots)."""
+def _draw_coordinate_grid(
+    image: Image.Image,
+    step: int = 200,
+    origin_x: int = 0,
+    origin_y: int = 0,
+) -> Image.Image:
+    """Draw a semi-transparent coordinate grid labeled in true monitor-local physical pixels."""
     base = image.convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     width, height = base.size
 
-    line_color = (56, 189, 248, 110)
-    label_bg = (15, 23, 42, 185)
-    label_fg = (241, 245, 249, 240)
+    # Use a finer 50-100px step when zoomed into a small crop region
+    effective_step = 50 if width <= 400 else 100 if width <= 800 else step
+    line_color = (56, 189, 248, 115)
+    label_bg = (15, 23, 42, 190)
+    label_fg = (241, 245, 249, 245)
 
-    for x in range(step, width, step):
+    first_x = ((origin_x // effective_step) + 1) * effective_step
+    for mon_x in range(first_x, origin_x + width, effective_step):
+        x = mon_x - origin_x
         draw.line([(x, 0), (x, height)], fill=line_color, width=1)
         draw.rectangle([(x + 2, 2), (x + 42, 16)], fill=label_bg)
-        draw.text((x + 5, 4), str(x), fill=label_fg)
+        draw.text((x + 5, 4), str(mon_x), fill=label_fg)
 
-    for y in range(step, height, step):
+    first_y = ((origin_y // effective_step) + 1) * effective_step
+    for mon_y in range(first_y, origin_y + height, effective_step):
+        y = mon_y - origin_y
         draw.line([(0, y), (width, y)], fill=line_color, width=1)
         draw.rectangle([(2, y + 2), (42, y + 16)], fill=label_bg)
-        draw.text((5, y + 4), str(y), fill=label_fg)
+        draw.text((5, y + 4), str(mon_y), fill=label_fg)
 
     return Image.alpha_composite(base, overlay).convert("RGB")
+
+
+def compute_frame_diff_score(img_a: Image.Image, img_b: Image.Image) -> float:
+    """Compute fast mean-absolute grayscale pixel difference (0..255) between two frames."""
+    size = (160, 90)
+    a = img_a.convert("L").resize(size, Image.Resampling.BILINEAR).tobytes()
+    b = img_b.convert("L").resize(size, Image.Resampling.BILINEAR).tobytes()
+    total = sum(abs(x - y) for x, y in zip(a, b))
+    return total / len(a)
 
 
 class ScreenCaptureService:
@@ -359,18 +379,32 @@ class ScreenCaptureService:
             img.save(buf, format="JPEG", quality=max(25, min(95, quality)))
         return buf.getvalue()
 
-    def capture_bytes(
+    def _validate_region(
+        self, mon: MonitorInfo, region: tuple[int, int, int, int] | None
+    ) -> tuple[int, int, int, int]:
+        if region is None:
+            return (0, 0, mon.width, mon.height)
+        rx, ry, rw, rh = region
+        if rx < 0 or ry < 0 or rw <= 0 or rh <= 0:
+            raise ValueError(f"Invalid crop region: {region}")
+        rx = min(rx, mon.width - 1)
+        ry = min(ry, mon.height - 1)
+        rw = min(rw, mon.width - rx)
+        rh = min(rh, mon.height - ry)
+        if rw < 16 or rh < 16:
+            raise ValueError(f"Crop region too small after clamping to monitor bounds: {(rx, ry, rw, rh)}")
+        return (rx, ry, rw, rh)
+
+    def capture_pil(
         self,
         monitor_id: int = 1,
-        fmt: str = "jpeg",
-        quality: int = 80,
-        grid: bool = False,
-        max_width: int | None = None,
-    ) -> tuple[bytes, str, MonitorInfo]:
-        """Capture a single monitor frame encoded as JPEG or PNG."""
+        *,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> tuple[Image.Image, MonitorInfo, tuple[int, int, int, int]]:
+        """Capture a PIL RGB image of a monitor (or cropped monitor-local region)."""
         mon = self.get_monitor(monitor_id)
-        rect = {"left": mon.left, "top": mon.top, "width": mon.width, "height": mon.height}
-
+        rx, ry, rw, rh = self._validate_region(mon, region)
+        rect = {"left": mon.left + rx, "top": mon.top + ry, "width": rw, "height": rh}
         try:
             with _MSS_CLS() as sct:
                 raw = sct.grab(rect)
@@ -380,9 +414,22 @@ class ScreenCaptureService:
                 f"Screen capture unavailable on monitor {monitor_id} "
                 f"(Windows lock screen, UAC prompt, or isolated desktop): {exc}"
             ) from exc
+        return img, mon, (rx, ry, rw, rh)
+
+    def capture_bytes(
+        self,
+        monitor_id: int = 1,
+        fmt: str = "jpeg",
+        quality: int = 80,
+        grid: bool = False,
+        max_width: int | None = None,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> tuple[bytes, str, MonitorInfo]:
+        """Capture a single monitor frame (or zoomed sub-region) encoded as JPEG or PNG."""
+        img, mon, (rx, ry, _rw, _rh) = self.capture_pil(monitor_id=monitor_id, region=region)
 
         if grid:
-            img = _draw_coordinate_grid(img)
+            img = _draw_coordinate_grid(img, origin_x=rx, origin_y=ry)
 
         if max_width and img.width > max_width:
             ratio = max_width / img.width
@@ -399,6 +446,31 @@ class ScreenCaptureService:
             content_type = "image/jpeg"
 
         return buf.getvalue(), content_type, mon
+
+    def wait_for_screen_change(
+        self,
+        monitor_id: int = 1,
+        *,
+        timeout_s: float = 6.0,
+        poll_interval_ms: int = 250,
+        threshold: float = 2.0,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> tuple[bool, int, float]:
+        """Poll monitor until visual diff exceeds threshold or timeout_s expires."""
+        baseline, _mon, _reg = self.capture_pil(monitor_id=monitor_id, region=region)
+        t0 = time.perf_counter()
+        deadline = t0 + max(0.2, timeout_s)
+        sleep_s = max(0.05, poll_interval_ms / 1000.0)
+        last_score = 0.0
+
+        while time.perf_counter() < deadline:
+            time.sleep(sleep_s)
+            current, _m, _r = self.capture_pil(monitor_id=monitor_id, region=region)
+            last_score = compute_frame_diff_score(baseline, current)
+            if last_score >= threshold:
+                return (True, int((time.perf_counter() - t0) * 1000), round(last_score, 3))
+
+        return (False, int((time.perf_counter() - t0) * 1000), round(last_score, 3))
 
     def _grab_single_jpeg(
         self,

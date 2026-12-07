@@ -103,12 +103,19 @@ class SafetyStatus(BaseModel):
     pause_reason: str
     failsafe_enabled: bool
     corner_failsafe_enabled: bool
+    locked_monitor_id: int | None = None
+    clipboard_enabled: bool = False
     hotkeys_registered: list[str]
 
 
 class SafetyConfigRequest(BaseModel):
     failsafe_enabled: bool | None = None
     corner_failsafe_enabled: bool | None = None
+    locked_monitor_id: int | None = Field(
+        default=None,
+        description="Set a 1-based monitor ID to lock all agent inputs to that monitor only; pass 0 to unlock.",
+    )
+    clipboard_enabled: bool | None = None
 
 
 class ActionLogEntry(BaseModel):
@@ -167,3 +174,89 @@ class VddResolutionRequest(BaseModel):
     monitor_id: int = Field(..., ge=1, description="1-based ID of the active virtual monitor")
     width: int = Field(..., ge=640, le=7680)
     height: int = Field(..., ge=480, le=4320)
+
+
+class WindowInfo(BaseModel):
+    hwnd: int
+    title: str
+    process_name: str = ""
+    monitor_id: int | None = None
+    left: int = 0
+    top: int = 0
+    width: int = 0
+    height: int = 0
+    is_minimized: bool = False
+    is_maximized: bool = False
+
+
+class WindowsResponse(BaseModel):
+    windows: list[WindowInfo]
+
+
+class WindowFocusRequest(BaseModel):
+    hwnd: int = Field(..., gt=0, description="Windows HWND handle from /api/windows")
+
+
+class WindowMoveRequest(BaseModel):
+    hwnd: int = Field(..., gt=0, description="Windows HWND handle from /api/windows")
+    monitor_id: int = Field(..., ge=1, description="Target 1-based monitor ID")
+    maximize: bool = Field(True, description="Maximize the window after moving it")
+
+
+class ClipboardRequest(BaseModel):
+    text: str = Field(..., max_length=16000, description="Unicode text to copy to Windows clipboard")
+
+
+class ClipboardResponse(BaseModel):
+    text: str
+
+
+class WaitChangeRequest(BaseModel):
+    monitor_id: int = Field(1, ge=1)
+    timeout_s: float = Field(6.0, ge=0.5, le=20.0)
+    poll_interval_ms: int = Field(250, ge=100, le=2000)
+    threshold: float = Field(2.0, ge=0.2, le=50.0, description="Mean pixel diff (0-255) considered a screen change")
+    crop_x: int | None = Field(None, ge=0)
+    crop_y: int | None = Field(None, ge=0)
+    crop_w: int | None = Field(None, ge=32)
+    crop_h: int | None = Field(None, ge=32)
+
+
+class WaitChangeResponse(BaseModel):
+    changed: bool
+    elapsed_ms: int
+    diff_score: float
+    monitor_id: int
+
+
+class BatchStep(BaseModel):
+    type: Literal["move", "click", "drag", "scroll", "type", "hotkey", "wait"]
+    monitor_id: int | None = Field(None, ge=1)
+    x: int | None = Field(None, ge=0)
+    y: int | None = Field(None, ge=0)
+    start_x: int | None = Field(None, ge=0)
+    start_y: int | None = Field(None, ge=0)
+    end_x: int | None = Field(None, ge=0)
+    end_y: int | None = Field(None, ge=0)
+    button: Literal["left", "right", "middle"] = "left"
+    clicks: int = Field(1, ge=1, le=3)
+    hold_ms: int | None = Field(None, ge=0, le=10000)
+    duration_ms: int = Field(250, ge=20, le=3000)
+    delta_y: int = Field(0, ge=-20, le=20)
+    delta_x: int = Field(0, ge=-20, le=20)
+    text: str | None = Field(None, max_length=4000)
+    interval_ms: int = Field(8, ge=0, le=200)
+    press_enter: bool = False
+    keys: list[str] | None = Field(None, max_length=6)
+    wait_ms: int = Field(150, ge=10, le=5000)
+
+
+class BatchActionsRequest(BaseModel):
+    monitor_id: int = Field(1, ge=1, description="Default monitor_id for mouse steps in this batch")
+    steps: list[BatchStep] = Field(..., min_length=1, max_length=20)
+
+
+class BatchActionsResponse(BaseModel):
+    ok: bool = True
+    executed: int
+    details: list[str]

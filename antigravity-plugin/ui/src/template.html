@@ -130,9 +130,29 @@
         </div>
       </section>
 
-      <details class="card">
-        <summary>Safety &amp; Failsafe Settings</summary>
+      <details class="card" id="windows-card">
+        <summary>Windows → Send to Selected Screen</summary>
         <div class="card-body">
+          <div class="btn-row">
+            <button id="btn-refresh-windows" type="button" class="btn btn-sec btn-xs">↻ Refresh Windows</button>
+            <span class="hint">Click → Move to toss an app onto Monitor #<span id="win-target-id">1</span></span>
+          </div>
+          <div id="windows-list" class="win-list"></div>
+        </div>
+      </details>
+
+      <details class="card">
+        <summary>Safety, Monitor Lock &amp; Failsafe</summary>
+        <div class="card-body">
+          <label class="switch-row">
+            <span>Lock agent to selected monitor only <code id="lock-badge" class="pill pill-muted">Off</code></span>
+            <input id="toggle-monitor-lock" type="checkbox" />
+          </label>
+          <label class="switch-row">
+            <span>Allow opt-in clipboard read/write</span>
+            <input id="toggle-clipboard" type="checkbox" />
+          </label>
+          <div class="divider"></div>
           <label class="switch-row">
             <span>Auto-pause on human mouse movement</span>
             <input id="toggle-failsafe" type="checkbox" checked />

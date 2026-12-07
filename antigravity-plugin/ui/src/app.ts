@@ -22,7 +22,16 @@ interface SafetyStatus {
   pause_reason: string;
   failsafe_enabled: boolean;
   corner_failsafe_enabled: boolean;
+  locked_monitor_id?: number | null;
+  clipboard_enabled?: boolean;
   hotkeys_registered: string[];
+}
+
+interface WindowItem {
+  hwnd: number;
+  title: string;
+  process_name: string;
+  monitor_id: number | null;
 }
 
 interface LogEntry {
@@ -68,6 +77,8 @@ const state = {
     pause_reason: "Safe Mode",
     failsafe_enabled: true,
     corner_failsafe_enabled: true,
+    locked_monitor_id: null as number | null,
+    clipboard_enabled: false,
     hotkeys_registered: [] as string[],
   },
   cursor: null as { x: number; y: number } | null,
@@ -118,6 +129,13 @@ const els = {
   btnHotkey: $<HTMLButtonElement>("btn-hotkey"),
   toggleFailsafe: $<HTMLInputElement>("toggle-failsafe"),
   toggleCorner: $<HTMLInputElement>("toggle-corner"),
+  toggleMonitorLock: $<HTMLInputElement>("toggle-monitor-lock"),
+  toggleClipboard: $<HTMLInputElement>("toggle-clipboard"),
+  lockBadge: $<HTMLElement>("lock-badge"),
+  windowsCard: $<HTMLDetailsElement>("windows-card"),
+  btnRefreshWindows: $<HTMLButtonElement>("btn-refresh-windows"),
+  winTargetId: $<HTMLSpanElement>("win-target-id"),
+  windowsList: $<HTMLDivElement>("windows-list"),
   hotkeysInfo: $<HTMLDivElement>("hotkeys-info"),
   vddDevName: $<HTMLSpanElement>("vdd-dev-name"),
   btnVddToggle: $<HTMLButtonElement>("btn-vdd-toggle"),
@@ -163,6 +181,11 @@ function renderSafety(safety: SafetyStatus): void {
 
   els.toggleFailsafe.checked = Boolean(safety.failsafe_enabled);
   els.toggleCorner.checked = Boolean(safety.corner_failsafe_enabled);
+  els.toggleClipboard.checked = Boolean(safety.clipboard_enabled);
+  const lockedId = safety.locked_monitor_id ?? null;
+  els.toggleMonitorLock.checked = lockedId !== null;
+  els.lockBadge.className = lockedId !== null ? "pill pill-ok" : "pill pill-muted";
+  els.lockBadge.textContent = lockedId !== null ? `#${lockedId}` : "Off";
   if (safety.hotkeys_registered?.length) {
     els.hotkeysInfo.textContent = `Global emergency stop: ${safety.hotkeys_registered.join(" · ")}`;
   }
@@ -188,6 +211,7 @@ function renderMonitors(monitors: MonitorInfo[], selectedId?: number): void {
     }
   }
   els.monitorSelect.value = String(state.selectedMonitorId);
+  els.winTargetId.textContent = String(state.selectedMonitorId);
   const mon = getSelectedMonitor();
   els.monMeta.textContent = mon ? `#${mon.id} ${mon.width}×${mon.height} (${mon.scale_percent}%)` : "—";
 }
@@ -594,6 +618,75 @@ els.toggleFailsafe.addEventListener("change", async () => {
 els.toggleCorner.addEventListener("change", async () => {
   const res = await callTool("app_update_safety_config", { corner_failsafe_enabled: els.toggleCorner.checked });
   if (res?.safety) renderSafety(res.safety);
+});
+
+els.toggleMonitorLock.addEventListener("change", async () => {
+  const target = els.toggleMonitorLock.checked ? state.selectedMonitorId : 0;
+  const res = await callTool("app_update_safety_config", { locked_monitor_id: target });
+  if (res?.safety) {
+    renderSafety(res.safety);
+    showToast(target > 0 ? `Agent locked to Monitor #${target} only` : "Monitor lock disabled");
+  }
+});
+
+els.toggleClipboard.addEventListener("change", async () => {
+  const res = await callTool("app_update_safety_config", { clipboard_enabled: els.toggleClipboard.checked });
+  if (res?.safety) {
+    renderSafety(res.safety);
+    showToast(els.toggleClipboard.checked ? "Clipboard opt-in enabled" : "Clipboard access disabled");
+  }
+});
+
+async function refreshWindowsList(): Promise<void> {
+  const res = (await callTool("list_windows")) as ({ windows?: WindowItem[] } & PanelSnapshot) | null;
+  const wins = res?.windows || [];
+  els.windowsList.replaceChildren();
+  if (wins.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "hint";
+    empty.textContent = "No open windows found.";
+    els.windowsList.appendChild(empty);
+    return;
+  }
+  for (const w of wins) {
+    const row = document.createElement("div");
+    row.className = "win-row";
+
+    const meta = document.createElement("span");
+    meta.className = "win-meta";
+    meta.title = `${w.title} (${w.process_name})`;
+    meta.textContent = w.title;
+
+    const proc = document.createElement("span");
+    proc.className = "win-proc";
+    proc.textContent = w.monitor_id ? `[#${w.monitor_id}]` : "[min]";
+    meta.appendChild(proc);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-pri btn-xs";
+    btn.textContent = `→ #${state.selectedMonitorId}`;
+    btn.addEventListener("click", async () => {
+      const moved = await callTool("app_move_window_to_monitor", {
+        hwnd: w.hwnd,
+        monitor_id: state.selectedMonitorId,
+        maximize: true,
+      });
+      if (moved) {
+        applySnapshot(moved);
+        showToast(`Moved "${w.title.slice(0, 28)}" → #${state.selectedMonitorId}`);
+        await fetchLiveFrame();
+      }
+    });
+
+    row.append(meta, btn);
+    els.windowsList.appendChild(row);
+  }
+}
+
+els.btnRefreshWindows.addEventListener("click", () => refreshWindowsList());
+els.windowsCard.addEventListener("toggle", () => {
+  if (els.windowsCard.open) refreshWindowsList();
 });
 
 els.clearLogsBtn.addEventListener("click", async () => {

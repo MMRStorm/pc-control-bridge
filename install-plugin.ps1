@@ -79,7 +79,7 @@ Copy-Item -Path $DistHtml -Destination (Join-Path $dstUiDist "app.html") -Force
 $dstApp = Join-Path $TargetDir "app"
 if (Test-Path $dstApp) { Remove-Item -Path $dstApp -Recurse -Force }
 New-Item -ItemType Directory -Path $dstApp -Force | Out-Null
-foreach ($py in @("__init__.py", "capture.py", "config.py", "input_win32.py", "models.py", "safety.py", "vdd.py")) {
+foreach ($py in @("__init__.py", "batch.py", "capture.py", "config.py", "input_win32.py", "models.py", "safety.py", "vdd.py", "windows_win32.py")) {
     Copy-Item -Path (Join-Path $AppSrc $py) -Destination (Join-Path $dstApp $py) -Force
 }
 
