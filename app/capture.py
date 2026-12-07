@@ -1,0 +1,479 @@
+"""Multi-monitor Windows screen capture with Per-Monitor V2 DPI awareness."""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+from ctypes import wintypes
+import io
+import logging
+import sys
+import time
+from typing import AsyncGenerator
+
+import mss
+from PIL import Image, ImageDraw
+
+from app.models import MonitorInfo
+
+logger = logging.getLogger(__name__)
+_MSS_CLS = getattr(mss, "MSS", mss.mss)
+
+_DPI_INITIALIZED = False
+
+# Win32 constants
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
+PROCESS_PER_MONITOR_DPI_AWARE = 2
+MDT_EFFECTIVE_DPI = 0
+MONITORINFOF_PRIMARY = 0x00000001
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", wintypes.LONG),
+        ("top", wintypes.LONG),
+        ("right", wintypes.LONG),
+        ("bottom", wintypes.LONG),
+    ]
+
+
+class _MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", _RECT),
+        ("rcWork", _RECT),
+        ("dwFlags", wintypes.DWORD),
+        ("szDevice", ctypes.c_wchar * 32),
+    ]
+
+
+class _DISPLAY_DEVICEW(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("DeviceName", ctypes.c_wchar * 32),
+        ("DeviceString", ctypes.c_wchar * 128),
+        ("StateFlags", wintypes.DWORD),
+        ("DeviceID", ctypes.c_wchar * 128),
+        ("DeviceKey", ctypes.c_wchar * 128),
+    ]
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+def init_dpi_awareness() -> str:
+    """Enable Per-Monitor V2 DPI awareness so all capture and input coordinates are physical pixels."""
+    global _DPI_INITIALIZED
+    if _DPI_INITIALIZED or sys.platform != "win32":
+        return "already_initialized" if _DPI_INITIALIZED else "non_windows"
+
+    user32 = ctypes.windll.user32
+    try:
+        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+        if user32.SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2):
+            _DPI_INITIALIZED = True
+            return "per_monitor_v2"
+    except (AttributeError, OSError):
+        pass
+
+    try:
+        shcore = ctypes.windll.shcore
+        if shcore.SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) == 0:
+            _DPI_INITIALIZED = True
+            return "per_monitor_v1"
+    except (AttributeError, OSError):
+        pass
+
+    try:
+        user32.SetProcessDPIAware()
+        _DPI_INITIALIZED = True
+        return "system_aware"
+    except (AttributeError, OSError):
+        return "unavailable"
+
+
+def get_virtual_desktop_bounds() -> dict[str, int]:
+    """Return physical pixel bounds of the entire Windows virtual desktop."""
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        left = int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+        top = int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
+        width = int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+        height = int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+        if width > 0 and height > 0:
+            return {"left": left, "top": top, "width": width, "height": height}
+
+    with _MSS_CLS() as sct:
+        v = sct.monitors[0]
+        return {
+            "left": int(v["left"]),
+            "top": int(v["top"]),
+            "width": int(v["width"]),
+            "height": int(v["height"]),
+        }
+
+
+def get_cursor_position() -> tuple[int, int]:
+    """Return current Windows cursor position in physical virtual-desktop coordinates."""
+    if sys.platform != "win32":
+        return (0, 0)
+    pt = _POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        return (int(pt.x), int(pt.y))
+    return (0, 0)
+
+
+def _query_win32_monitor_metadata() -> dict[tuple[int, int, int, int], dict[str, object]]:
+    """Query Win32 EnumDisplayMonitors + GetDpiForMonitor + EnumDisplayDevicesW keyed by rect."""
+    if sys.platform != "win32":
+        return {}
+
+    user32 = ctypes.windll.user32
+    shcore = getattr(ctypes.windll, "shcore", None)
+    metadata: dict[tuple[int, int, int, int], dict[str, object]] = {}
+
+    adapter_by_device: dict[str, str] = {}
+    try:
+        idx = 0
+        while True:
+            dd = _DISPLAY_DEVICEW()
+            dd.cb = ctypes.sizeof(_DISPLAY_DEVICEW)
+            if not user32.EnumDisplayDevicesW(None, idx, ctypes.byref(dd), 0):
+                break
+            if dd.DeviceName:
+                adapter_by_device[dd.DeviceName] = dd.DeviceString.strip()
+            idx += 1
+    except OSError:
+        pass
+
+    MONITORENUMPROC = ctypes.WINFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(_RECT),
+        wintypes.LPARAM,
+    )
+
+    def _callback(hmonitor: int, _hdc: int, _rect_ptr: object, _lparam: int) -> bool:
+        info = _MONITORINFOEXW()
+        info.cbSize = ctypes.sizeof(_MONITORINFOEXW)
+        if not user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
+            return True
+
+        left = int(info.rcMonitor.left)
+        top = int(info.rcMonitor.top)
+        width = int(info.rcMonitor.right - info.rcMonitor.left)
+        height = int(info.rcMonitor.bottom - info.rcMonitor.top)
+        device_name = info.szDevice.strip()
+        is_primary = bool(info.dwFlags & MONITORINFOF_PRIMARY)
+
+        dpi = 96
+        if shcore is not None:
+            dpi_x = wintypes.UINT(96)
+            dpi_y = wintypes.UINT(96)
+            try:
+                if shcore.GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, ctypes.byref(dpi_x), ctypes.byref(dpi_y)) == 0:
+                    dpi = int(dpi_x.value) or 96
+            except (AttributeError, OSError):
+                dpi = 96
+
+        monitor_friendly = ""
+        try:
+            dd_mon = _DISPLAY_DEVICEW()
+            dd_mon.cb = ctypes.sizeof(_DISPLAY_DEVICEW)
+            if user32.EnumDisplayDevicesW(device_name, 0, ctypes.byref(dd_mon), 0):
+                monitor_friendly = dd_mon.DeviceString.strip()
+        except OSError:
+            pass
+
+        adapter_name = adapter_by_device.get(device_name, "")
+        metadata[(left, top, width, height)] = {
+            "device_name": device_name,
+            "monitor_friendly": monitor_friendly,
+            "adapter_name": adapter_name,
+            "is_primary": is_primary,
+            "dpi": dpi,
+            "scale_percent": round(dpi * 100 / 96),
+        }
+        return True
+
+    try:
+        cb = MONITORENUMPROC(_callback)
+        user32.EnumDisplayMonitors(0, 0, cb, 0)
+    except OSError as exc:
+        logger.warning("EnumDisplayMonitors failed: %s", exc)
+
+    return metadata
+
+
+def monitor_to_virtual(monitor: MonitorInfo, x: int, y: int) -> tuple[int, int]:
+    """Validate and convert monitor-local physical pixels (x, y) to virtual desktop coordinates."""
+    if not (0 <= x < monitor.width and 0 <= y < monitor.height):
+        raise ValueError(
+            f"Coordinates ({x}, {y}) are outside monitor {monitor.id} bounds "
+            f"(0..{monitor.width - 1}, 0..{monitor.height - 1})."
+        )
+    return (monitor.left + x, monitor.top + y)
+
+
+def virtual_to_monitor(monitor: MonitorInfo, abs_x: int, abs_y: int) -> tuple[int, int] | None:
+    """Convert virtual desktop coordinates to monitor-local pixels, or None if outside monitor."""
+    local_x = abs_x - monitor.left
+    local_y = abs_y - monitor.top
+    if 0 <= local_x < monitor.width and 0 <= local_y < monitor.height:
+        return (local_x, local_y)
+    return None
+
+
+def _draw_coordinate_grid(image: Image.Image, step: int = 200) -> Image.Image:
+    """Draw a semi-transparent coordinate grid directly onto a PIL image (for API screenshots)."""
+    base = image.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    width, height = base.size
+
+    line_color = (56, 189, 248, 110)
+    label_bg = (15, 23, 42, 185)
+    label_fg = (241, 245, 249, 240)
+
+    for x in range(step, width, step):
+        draw.line([(x, 0), (x, height)], fill=line_color, width=1)
+        draw.rectangle([(x + 2, 2), (x + 42, 16)], fill=label_bg)
+        draw.text((x + 5, 4), str(x), fill=label_fg)
+
+    for y in range(step, height, step):
+        draw.line([(0, y), (width, y)], fill=line_color, width=1)
+        draw.rectangle([(2, y + 2), (42, y + 16)], fill=label_bg)
+        draw.text((5, y + 4), str(y), fill=label_fg)
+
+    return Image.alpha_composite(base, overlay).convert("RGB")
+
+
+class ScreenCaptureService:
+    """Thread-safe multi-monitor capture service built on mss + Pillow."""
+
+    def __init__(self) -> None:
+        self.dpi_mode = init_dpi_awareness()
+
+    def list_monitors(self) -> list[MonitorInfo]:
+        """Enumerate all connected physical and virtual monitors with DPI & friendly names."""
+        win32_meta = _query_win32_monitor_metadata()
+        monitors: list[MonitorInfo] = []
+
+        with _MSS_CLS() as sct:
+            for idx, mon in enumerate(sct.monitors[1:], start=1):
+                left = int(mon["left"])
+                top = int(mon["top"])
+                width = int(mon["width"])
+                height = int(mon["height"])
+                meta = win32_meta.get((left, top, width, height), {})
+
+                device_name = str(meta.get("device_name", f"DISPLAY{idx}"))
+                adapter_name = str(meta.get("adapter_name", ""))
+                friendly = str(mon.get("name") or meta.get("monitor_friendly") or "").strip()
+                is_primary = bool(meta.get("is_primary", mon.get("is_primary", left == 0 and top == 0)))
+                dpi = int(meta.get("dpi", 96))
+                scale_percent = int(meta.get("scale_percent", 100))
+
+                # Build a clear, human-readable monitor label highlighting virtual displays
+                label_parts = [f"Monitor {idx}"]
+                if is_primary:
+                    label_parts.append("Primary")
+                if "virtual" in adapter_name.lower() or "idd" in adapter_name.lower() or "sunshine" in adapter_name.lower():
+                    label_parts.append(adapter_name)
+                elif friendly and friendly.lower() != "generic pnp monitor":
+                    label_parts.append(friendly)
+                elif not is_primary and adapter_name:
+                    label_parts.append(adapter_name)
+
+                monitors.append(
+                    MonitorInfo(
+                        id=idx,
+                        name=" — ".join(label_parts),
+                        device_name=device_name,
+                        adapter_name=adapter_name,
+                        is_primary=is_primary,
+                        left=left,
+                        top=top,
+                        width=width,
+                        height=height,
+                        dpi=dpi,
+                        scale_percent=scale_percent,
+                    )
+                )
+
+        return monitors
+
+    def get_monitor(self, monitor_id: int) -> MonitorInfo:
+        """Fetch a single monitor by 1-based ID or raise KeyError if missing."""
+        monitors = self.list_monitors()
+        for mon in monitors:
+            if mon.id == monitor_id:
+                return mon
+        raise KeyError(f"Monitor {monitor_id} not found (available: {[m.id for m in monitors]})")
+
+    def _render_unavailable_frame(self, mon: MonitorInfo, reason: str, fmt: str = "jpeg", quality: int = 75) -> bytes:
+        """Render a clean diagnostic frame matching monitor aspect ratio when Windows blocks screen grab."""
+        img = Image.new("RGB", (mon.width, mon.height), color=(11, 17, 32))
+        draw = ImageDraw.Draw(img)
+
+        draw.rectangle([(12, 12), (mon.width - 13, mon.height - 13)], outline=(51, 65, 85), width=2)
+        cx, cy = mon.width // 2, mon.height // 2
+        box_w = min(760, mon.width - 80)
+        box_h = 170
+        x0, y0 = cx - box_w // 2, cy - box_h // 2
+        draw.rectangle([(x0, y0), (x0 + box_w, y0 + box_h)], fill=(17, 24, 39), outline=(56, 189, 248), width=2)
+
+        lines = [
+            "PC Control Bridge — Display Capture Temporarily Unavailable",
+            f"Target: {mon.name} ({mon.width}x{mon.height}, {mon.scale_percent}% DPI)",
+            "Cause: Windows blocked GDI BitBlt (Lock Screen, UAC prompt, or isolated session).",
+            "Live video resumes automatically when run on an unlocked interactive Windows desktop.",
+            f"Detail: {reason[:95]}",
+        ]
+        ty = y0 + 24
+        for idx, line in enumerate(lines):
+            color = (56, 189, 248) if idx == 0 else (226, 232, 240) if idx < 3 else (148, 163, 184)
+            draw.text((x0 + 24, ty), line, fill=color)
+            ty += 26
+
+        buf = io.BytesIO()
+        if fmt.lower() == "png":
+            img.save(buf, format="PNG")
+        else:
+            img.save(buf, format="JPEG", quality=max(25, min(95, quality)))
+        return buf.getvalue()
+
+    def capture_bytes(
+        self,
+        monitor_id: int = 1,
+        fmt: str = "jpeg",
+        quality: int = 80,
+        grid: bool = False,
+        max_width: int | None = None,
+    ) -> tuple[bytes, str, MonitorInfo]:
+        """Capture a single monitor frame encoded as JPEG or PNG."""
+        mon = self.get_monitor(monitor_id)
+        rect = {"left": mon.left, "top": mon.top, "width": mon.width, "height": mon.height}
+
+        try:
+            with _MSS_CLS() as sct:
+                raw = sct.grab(rect)
+                img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        except Exception as exc:
+            raise RuntimeError(
+                f"Screen capture unavailable on monitor {monitor_id} "
+                f"(Windows lock screen, UAC prompt, or isolated desktop): {exc}"
+            ) from exc
+
+        if grid:
+            img = _draw_coordinate_grid(img)
+
+        if max_width and img.width > max_width:
+            ratio = max_width / img.width
+            img = img.resize((max_width, max(1, int(img.height * ratio))), Image.Resampling.BILINEAR)
+
+        buf = io.BytesIO()
+        fmt_lower = fmt.lower()
+        if fmt_lower == "png":
+            img.save(buf, format="PNG", optimize=False)
+            content_type = "image/png"
+        else:
+            clamped_q = max(25, min(95, quality))
+            img.save(buf, format="JPEG", quality=clamped_q, subsampling=0 if clamped_q >= 85 else 2)
+            content_type = "image/jpeg"
+
+        return buf.getvalue(), content_type, mon
+
+    def _grab_single_jpeg(
+        self,
+        sct: mss.mss,
+        rect: dict[str, int],
+        quality: int,
+        max_width: int | None = None,
+    ) -> bytes:
+        raw = sct.grab(rect)
+        img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        if max_width and img.width > max_width:
+            ratio = max_width / img.width
+            img = img.resize((max_width, max(1, int(img.height * ratio))), Image.Resampling.BILINEAR)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality)
+        return buf.getvalue()
+
+    async def mjpeg_stream(
+        self,
+        monitor_id: int = 1,
+        fps: int = 12,
+        quality: int = 75,
+        max_width: int | None = None,
+    ) -> AsyncGenerator[bytes, None]:
+        """Yield MJPEG multipart frames using a dedicated thread-bound mss context."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        clamped_fps = max(1, min(30, fps))
+        clamped_quality = max(25, min(95, quality))
+        frame_interval = 1.0 / clamped_fps
+        mon = self.get_monitor(monitor_id)
+        rect = {"left": mon.left, "top": mon.top, "width": mon.width, "height": mon.height}
+
+        loop = asyncio.get_running_loop()
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"pcb-cap-{monitor_id}")
+        sct_holder: list[mss.mss] = []
+
+        def _init_sct() -> None:
+            sct_holder.append(_MSS_CLS())
+
+        def _capture_once() -> bytes:
+            return self._grab_single_jpeg(sct_holder[0], rect, clamped_quality, max_width=max_width)
+
+        def _close_sct() -> None:
+            if sct_holder:
+                try:
+                    sct_holder[0].close()
+                except Exception:
+                    pass
+                sct_holder.clear()
+
+        boundary = b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+        await loop.run_in_executor(executor, _init_sct)
+        try:
+            while True:
+                t0 = time.perf_counter()
+                try:
+                    jpeg_bytes = await loop.run_in_executor(executor, _capture_once)
+                except Exception as exc:
+                    logger.warning("Frame capture unavailable on monitor %s: %s", monitor_id, exc)
+                    jpeg_bytes = await loop.run_in_executor(
+                        executor,
+                        self._render_unavailable_frame,
+                        mon,
+                        str(exc),
+                        "jpeg",
+                        clamped_quality,
+                    )
+                    header = boundary + str(len(jpeg_bytes)).encode("ascii") + b"\r\n\r\n"
+                    yield header + jpeg_bytes + b"\r\n"
+                    await asyncio.sleep(1.0)
+                    continue
+
+                header = boundary + str(len(jpeg_bytes)).encode("ascii") + b"\r\n\r\n"
+                yield header + jpeg_bytes + b"\r\n"
+
+                elapsed = time.perf_counter() - t0
+                sleep_for = frame_interval - elapsed
+                if sleep_for > 0:
+                    await asyncio.sleep(sleep_for)
+        except asyncio.CancelledError:
+            return
+        finally:
+            try:
+                await loop.run_in_executor(executor, _close_sct)
+            finally:
+                executor.shutdown(wait=False)

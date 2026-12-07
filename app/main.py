@@ -1,0 +1,554 @@
+"""FastAPI server for PC Control Bridge."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import logging
+from pathlib import Path
+import secrets
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from app import __version__
+from app.capture import (
+    ScreenCaptureService,
+    get_cursor_position,
+    get_virtual_desktop_bounds,
+    monitor_to_virtual,
+)
+from app.config import Settings, load_settings
+from app.input_win32 import InputAbortedError, Win32InputController
+from app.models import (
+    ActionLogEntry,
+    ActionResponse,
+    KeyboardHotkeyRequest,
+    KeyboardTypeRequest,
+    LoginRequest,
+    MonitorsResponse,
+    MouseClickRequest,
+    MouseDragRequest,
+    MouseMoveRequest,
+    MouseScrollRequest,
+    SafetyConfigRequest,
+    SafetyStatus,
+    StatusResponse,
+)
+from app.safety import ControlPausedError, SafetyController
+
+logger = logging.getLogger("pc_control_bridge")
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _extract_request_token(request: Request) -> str | None:
+    """Extract session token from HttpOnly cookie, header, Bearer auth, or query string."""
+    cookie_name: str = request.app.state.settings.cookie_name
+    cookie_token = request.cookies.get(cookie_name)
+    if cookie_token:
+        return cookie_token
+
+    header_token = request.headers.get("X-Session-Token")
+    if header_token:
+        return header_token.strip()
+
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+
+    query_token = request.query_params.get("token")
+    if query_token:
+        return query_token.strip()
+
+    return None
+
+
+def _is_token_valid(request: Request, token: str | None) -> bool:
+    if not token:
+        return False
+    expected: str = request.app.state.settings.session_token
+    return secrets.compare_digest(token, expected)
+
+
+def require_auth(request: Request) -> None:
+    """FastAPI dependency enforcing valid per-startup session authentication."""
+    token = _extract_request_token(request)
+    if not _is_token_valid(request, token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid session token. Open the launch URL printed in the server console or send X-Session-Token.",
+        )
+
+
+def _set_session_cookie(response: Response, settings: Settings) -> None:
+    response.set_cookie(
+        key=settings.cookie_name,
+        value=settings.session_token,
+        httponly=True,
+        samesite="strict",
+        secure=False,  # Localhost HTTP only
+        path="/",
+    )
+
+
+def create_app(
+    *,
+    settings: Settings | None = None,
+    capture_service: ScreenCaptureService | None = None,
+    input_controller: Win32InputController | None = None,
+    safety_controller: SafetyController | None = None,
+    enable_background_watchers: bool = True,
+) -> FastAPI:
+    """Application factory supporting dependency injection for clean testing."""
+    cfg = settings or load_settings()
+    capture = capture_service or ScreenCaptureService()
+    win_input = input_controller or Win32InputController()
+    safety = safety_controller or SafetyController(
+        start_paused=cfg.start_paused,
+        failsafe_enabled=cfg.failsafe_enabled,
+        corner_failsafe_enabled=cfg.corner_failsafe_enabled,
+        max_log_entries=cfg.max_log_entries,
+        enable_background_watchers=enable_background_watchers,
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        loop = asyncio.get_running_loop()
+        safety.start(loop=loop)
+        print("\n" + "=" * 72)
+        print(f"  PC Control Bridge v{__version__}  (Localhost Only)")
+        print(f"  Open UI:      {cfg.launch_url}")
+        print(f"  Swagger Docs: {cfg.base_url}/docs")
+        print(f"  Session Token: {cfg.session_token}")
+        print("  Emergency Kill Switch: Ctrl+Alt+F12  or  Pause key")
+        print("=" * 72 + "\n", flush=True)
+        try:
+            yield
+        finally:
+            safety.stop()
+
+    app = FastAPI(
+        title="PC Control Bridge",
+        version=__version__,
+        description=(
+            "Localhost-only Windows screen streaming and safe mouse/keyboard control bridge "
+            "designed for AI browser agents (e.g. Antigravity) and multi-monitor / Sunshine virtual displays."
+        ),
+        lifespan=lifespan,
+    )
+
+    app.state.settings = cfg
+    app.state.capture = capture
+    app.state.input = win_input
+    app.state.safety = safety
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        response: Response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    # ── Web UI & Authentication ─────────────────────────────────────────────
+
+    @app.get("/", include_in_schema=False)
+    async def index(request: Request, token: str | None = Query(default=None)):
+        index_path = STATIC_DIR / "index.html"
+        if not index_path.exists():
+            return HTMLResponse("<h1>PC Control Bridge UI not found</h1>", status_code=500)
+
+        response = FileResponse(index_path, media_type="text/html; charset=utf-8")
+        response.headers["Cache-Control"] = "no-store"
+        if token and _is_token_valid(request, token):
+            _set_session_cookie(response, cfg)
+        return response
+
+    @app.post("/api/auth/login", tags=["Auth"])
+    async def auth_login(payload: LoginRequest, request: Request):
+        """Validate the startup session token and issue an HttpOnly SameSite=Strict session cookie."""
+        if not _is_token_valid(request, payload.token.strip()):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session token.")
+        response = JSONResponse({"ok": True})
+        _set_session_cookie(response, cfg)
+        return response
+
+    @app.get("/api/auth/check", tags=["Auth"])
+    async def auth_check(request: Request):
+        """Check whether the current browser session is authenticated (never reveals the token)."""
+        token = _extract_request_token(request)
+        return {"authenticated": _is_token_valid(request, token)}
+
+    # ── Status & Monitors ───────────────────────────────────────────────────
+
+    @app.get("/api/status", response_model=StatusResponse, tags=["System"], dependencies=[Depends(require_auth)])
+    async def get_status():
+        """Return server status, Kill Switch state, cursor coordinates, and monitor count."""
+        cx, cy = get_cursor_position()
+        monitors = capture.list_monitors()
+        return StatusResponse(
+            version=__version__,
+            authenticated=True,
+            safety=safety.get_status(),
+            cursor={"x": cx, "y": cy},
+            monitors_count=len(monitors),
+        )
+
+    @app.get("/api/monitors", response_model=MonitorsResponse, tags=["Display"], dependencies=[Depends(require_auth)])
+    async def get_monitors():
+        """List all detected physical and virtual monitors with DPI scaling and physical pixel bounds."""
+        return MonitorsResponse(
+            monitors=capture.list_monitors(),
+            virtual_desktop=get_virtual_desktop_bounds(),
+        )
+
+    @app.get("/api/screenshot", tags=["Display"], dependencies=[Depends(require_auth)])
+    async def get_screenshot(
+        monitor_id: int = Query(1, ge=1, description="1-based monitor index"),
+        format: str = Query("jpeg", pattern="^(jpeg|jpg|png)$"),
+        quality: int = Query(85, ge=25, le=95),
+        grid: bool = Query(False, description="Overlay a 200px coordinate grid for AI visual targeting"),
+        max_width: int | None = Query(None, ge=320, le=7680),
+    ):
+        """Capture a single screenshot of the selected monitor."""
+        try:
+            img_bytes, content_type, mon = await asyncio.to_thread(
+                capture.capture_bytes,
+                monitor_id=monitor_id,
+                fmt="png" if format == "png" else "jpeg",
+                quality=quality,
+                grid=grid,
+                max_width=max_width,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        return Response(
+            content=img_bytes,
+            media_type=content_type,
+            headers={
+                "X-Monitor-Id": str(mon.id),
+                "X-Monitor-Width": str(mon.width),
+                "X-Monitor-Height": str(mon.height),
+                "X-Monitor-Dpi": str(mon.dpi),
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/api/stream", tags=["Display"], dependencies=[Depends(require_auth)])
+    async def stream_monitor(
+        monitor_id: int = Query(1, ge=1),
+        fps: int = Query(12, ge=1, le=30),
+        quality: int = Query(75, ge=25, le=95),
+        max_width: int | None = Query(None, ge=320, le=7680),
+    ):
+        """Stream live MJPEG video of the selected monitor."""
+        try:
+            capture.get_monitor(monitor_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        return StreamingResponse(
+            capture.mjpeg_stream(
+                monitor_id=monitor_id,
+                fps=fps,
+                quality=quality,
+                max_width=max_width,
+            ),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    # ── Mouse Control Endpoints ─────────────────────────────────────────────
+
+    def _resolve_target(monitor_id: int, x: int, y: int) -> tuple[int, int]:
+        try:
+            mon = capture.get_monitor(monitor_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        try:
+            return monitor_to_virtual(mon, x, y)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/mouse/move", response_model=ActionResponse, tags=["Mouse"], dependencies=[Depends(require_auth)])
+    async def mouse_move(req: MouseMoveRequest):
+        """Move the mouse cursor to monitor-local physical pixels (x, y)."""
+        abs_x, abs_y = _resolve_target(req.monitor_id, req.x, req.y)
+        details = f"Move to ({req.x}, {req.y}) on monitor {req.monitor_id}"
+
+        def _exec() -> None:
+            with safety.input_lock:
+                safety.assert_allowed("mouse", "move", details, monitor_id=req.monitor_id)
+                safety.mark_action_start()
+                try:
+                    win_input.move(abs_x, abs_y)
+                finally:
+                    safety.mark_action_end((abs_x, abs_y))
+                safety.record_log(category="mouse", action="move", details=details, monitor_id=req.monitor_id)
+
+        try:
+            await asyncio.to_thread(_exec)
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+
+        return ActionResponse(action="move", details=details, monitor_id=req.monitor_id)
+
+    @app.post("/api/mouse/click", response_model=ActionResponse, tags=["Mouse"], dependencies=[Depends(require_auth)])
+    async def mouse_click(req: MouseClickRequest):
+        """Move and click (left/right/middle, single/double) at monitor-local pixels (x, y)."""
+        abs_x, abs_y = _resolve_target(req.monitor_id, req.x, req.y)
+        click_label = "Double-click" if req.clicks == 2 else f"{req.clicks}x click" if req.clicks > 2 else "Click"
+        details = f"{click_label} ({req.button}) at ({req.x}, {req.y}) on monitor {req.monitor_id}"
+
+        def _exec() -> None:
+            with safety.input_lock:
+                safety.assert_allowed("mouse", "click", details, monitor_id=req.monitor_id)
+                safety.mark_action_start()
+                try:
+                    win_input.click(abs_x, abs_y, button=req.button, clicks=req.clicks)
+                finally:
+                    safety.mark_action_end((abs_x, abs_y))
+                safety.record_log(category="mouse", action="click", details=details, monitor_id=req.monitor_id)
+
+        try:
+            await asyncio.to_thread(_exec)
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+
+        return ActionResponse(action="click", details=details, monitor_id=req.monitor_id)
+
+    @app.post("/api/mouse/drag", response_model=ActionResponse, tags=["Mouse"], dependencies=[Depends(require_auth)])
+    async def mouse_drag(req: MouseDragRequest):
+        """Drag from (start_x, start_y) to (end_x, end_y) on the selected monitor."""
+        start_abs_x, start_abs_y = _resolve_target(req.monitor_id, req.start_x, req.start_y)
+        end_abs_x, end_abs_y = _resolve_target(req.monitor_id, req.end_x, req.end_y)
+        details = (
+            f"Drag ({req.button}) ({req.start_x},{req.start_y}) -> "
+            f"({req.end_x},{req.end_y}) [{req.duration_ms}ms] on monitor {req.monitor_id}"
+        )
+
+        def _exec() -> None:
+            with safety.input_lock:
+                safety.assert_allowed("mouse", "drag", details, monitor_id=req.monitor_id)
+                safety.mark_action_start()
+                last_expected = (start_abs_x, start_abs_y)
+
+                def _abort_check(cur_x: int, cur_y: int) -> None:
+                    nonlocal last_expected
+                    safety.assert_not_aborted(expected_pos=last_expected)
+                    last_expected = (cur_x, cur_y)
+
+                try:
+                    win_input.drag(
+                        start_abs_x,
+                        start_abs_y,
+                        end_abs_x,
+                        end_abs_y,
+                        button=req.button,
+                        duration_ms=req.duration_ms,
+                        abort_check=_abort_check,
+                    )
+                finally:
+                    safety.mark_action_end((end_abs_x, end_abs_y))
+                safety.record_log(category="mouse", action="drag", details=details, monitor_id=req.monitor_id)
+
+        try:
+            await asyncio.to_thread(_exec)
+        except (ControlPausedError, InputAbortedError) as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+
+        return ActionResponse(action="drag", details=details, monitor_id=req.monitor_id)
+
+    @app.post("/api/mouse/scroll", response_model=ActionResponse, tags=["Mouse"], dependencies=[Depends(require_auth)])
+    async def mouse_scroll(req: MouseScrollRequest):
+        """Scroll vertically and/or horizontally (optionally positioning the cursor first)."""
+        if req.delta_y == 0 and req.delta_x == 0:
+            raise HTTPException(
+                status_code=422,
+                detail="At least one of delta_y or delta_x must be non-zero.",
+            )
+
+        abs_pos: tuple[int, int] | None = None
+        if req.x is not None and req.y is not None:
+            abs_pos = _resolve_target(req.monitor_id, req.x, req.y)
+            loc_str = f" at ({req.x}, {req.y}) on monitor {req.monitor_id}"
+        else:
+            loc_str = ""
+        details = f"Scroll (dy={req.delta_y}, dx={req.delta_x}){loc_str}"
+
+        def _exec() -> None:
+            with safety.input_lock:
+                safety.assert_allowed("mouse", "scroll", details, monitor_id=req.monitor_id if abs_pos else None)
+                safety.mark_action_start()
+                try:
+                    win_input.scroll(
+                        delta_y=req.delta_y,
+                        delta_x=req.delta_x,
+                        abs_x=abs_pos[0] if abs_pos else None,
+                        abs_y=abs_pos[1] if abs_pos else None,
+                    )
+                finally:
+                    safety.mark_action_end(abs_pos)
+                safety.record_log(
+                    category="mouse",
+                    action="scroll",
+                    details=details,
+                    monitor_id=req.monitor_id if abs_pos else None,
+                )
+
+        try:
+            await asyncio.to_thread(_exec)
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+
+        return ActionResponse(action="scroll", details=details, monitor_id=req.monitor_id if abs_pos else None)
+
+    # ── Keyboard Control Endpoints ──────────────────────────────────────────
+
+    @app.post("/api/keyboard/type", response_model=ActionResponse, tags=["Keyboard"], dependencies=[Depends(require_auth)])
+    async def keyboard_type(req: KeyboardTypeRequest):
+        """Type Unicode text cleanly on any keyboard layout (AZERTY, QWERTY, accents, symbols)."""
+        preview = req.text if len(req.text) <= 40 else req.text[:37] + "..."
+        preview = preview.replace("\n", "\\n")
+        suffix = " + Enter" if req.press_enter else ""
+        details = f'Type "{preview}" ({len(req.text)} chars{suffix})'
+
+        def _exec() -> None:
+            with safety.input_lock:
+                safety.assert_allowed("keyboard", "type", details)
+                safety.mark_action_start()
+                try:
+                    win_input.type_text(
+                        req.text,
+                        interval_ms=req.interval_ms,
+                        press_enter=req.press_enter,
+                        abort_check=lambda: safety.assert_not_aborted(),
+                    )
+                finally:
+                    safety.mark_action_end(None)
+                safety.record_log(category="keyboard", action="type", details=details)
+
+        try:
+            await asyncio.to_thread(_exec)
+        except (ControlPausedError, InputAbortedError) as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+
+        return ActionResponse(action="type", details=details)
+
+    @app.post("/api/keyboard/hotkey", response_model=ActionResponse, tags=["Keyboard"], dependencies=[Depends(require_auth)])
+    async def keyboard_hotkey(req: KeyboardHotkeyRequest):
+        """Send a special key or simultaneous hotkey combination (e.g. ['ctrl', 'c'], ['alt', 'tab'])."""
+        combo = "+".join(req.keys)
+        details = f"Hotkey [{combo}]"
+
+        def _exec() -> None:
+            with safety.input_lock:
+                safety.assert_allowed("keyboard", "hotkey", details)
+                safety.mark_action_start()
+                try:
+                    win_input.hotkey(req.keys)
+                finally:
+                    safety.mark_action_end(None)
+                safety.record_log(category="keyboard", action="hotkey", details=details)
+
+        try:
+            await asyncio.to_thread(_exec)
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except ValueError as exc:
+            safety.record_log(category="keyboard", action="hotkey", details=f"Invalid hotkey: {exc}", status="error")
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return ActionResponse(action="hotkey", details=details)
+
+    # ── Safety / Kill Switch & Live Event Log ───────────────────────────────
+
+    @app.post("/api/safety/pause", response_model=SafetyStatus, tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def safety_pause(reason: str = Query("Paused via UI / API", max_length=200)):
+        """Immediately engage the Kill Switch to block all mouse and keyboard input."""
+        return safety.pause(reason=reason)
+
+    @app.post("/api/safety/resume", response_model=SafetyStatus, tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def safety_resume():
+        """Disengage the Kill Switch and allow mouse/keyboard control."""
+        return safety.resume()
+
+    @app.post("/api/safety/config", response_model=SafetyStatus, tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def safety_config(req: SafetyConfigRequest):
+        """Update failsafe toggles (human takeover detection and corner failsafe)."""
+        return safety.update_config(
+            failsafe_enabled=req.failsafe_enabled,
+            corner_failsafe_enabled=req.corner_failsafe_enabled,
+        )
+
+    @app.get("/api/logs", response_model=list[ActionLogEntry], tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def get_logs(limit: int = Query(100, ge=1, le=200)):
+        """Retrieve recent logged actions."""
+        return safety.get_logs(limit=limit)
+
+    @app.delete("/api/logs", tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def clear_logs():
+        """Clear the in-memory live action log."""
+        safety.clear_logs()
+        return {"ok": True}
+
+    @app.get("/api/events", tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def stream_events(request: Request):
+        """Server-Sent Events stream delivering real-time Kill Switch updates and action log entries."""
+        queue = safety.subscribe()
+
+        async def _event_gen():
+            try:
+                # Initial snapshot
+                init_payload = {
+                    "type": "init",
+                    "data": {
+                        "safety": safety.get_status().model_dump(),
+                        "logs": [entry.model_dump() for entry in safety.get_logs(limit=100)],
+                    },
+                }
+                yield f"data: {json.dumps(init_payload)}\n\n"
+
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        event: dict[str, Any] = await asyncio.wait_for(queue.get(), timeout=15.0)
+                        yield f"data: {json.dumps(event)}\n\n"
+                    except asyncio.TimeoutError:
+                        # Heartbeat comment to keep connection alive
+                        yield ": keepalive\n\n"
+            except asyncio.CancelledError:
+                return
+            finally:
+                safety.unsubscribe(queue)
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    return app
+
+
+app = create_app()

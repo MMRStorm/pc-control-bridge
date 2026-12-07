@@ -1,0 +1,152 @@
+# PC Control Bridge
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#)
+[![Python: 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](#)
+
+**PC Control Bridge** is a lightweight, localhost-only Windows web application that streams any physical or virtual monitor in real time and exposes reliable mouse & keyboard controls (UI + OpenAPI REST API) so an AI browser agent — such as **Antigravity's built-in browser** — can safely see and operate your PC.
+
+> **Version française** : Un résumé d'installation et d'utilisation en français est disponible en bas de ce document ([Guide rapide FR](#-guide-rapide-français)).
+
+---
+
+## Why PC Control Bridge?
+
+- **Multi-monitor & Virtual Display ready**: Select a secondary physical monitor or a **Sunshine / Virtual Display Driver (VDD)** virtual screen so the AI agent works on its own display without any hall-of-mirrors feedback loop.
+- **DPI-accurate coordinates**: Runs with Windows **Per-Monitor V2 DPI Awareness** (`SetProcessDpiAwarenessContext`) and virtual-desktop `SendInput` normalization so clicked coordinates always match true physical pixels — even with mixed scaling (e.g., 150% laptop screen + 100% virtual display) or negative monitor offsets.
+- **Layout-independent Unicode typing**: Uses native Windows `ctypes` `SendInput` (`KEYEVENTF_UNICODE`), so typing accents, symbols, and code works identically on **AZERTY, QWERTY, QWERTZ**, and any other keyboard layout.
+- **Built for Browser Agents**: Explicit coordinate controls, direct click modes (`Left`, `Right`, `Double`, `Move`, `Drag`), toggleable coordinate grid + live `(x, y)` crosshair, dedicated special-key & hotkey buttons (bypassing browser shortcut interception), and full Swagger/OpenAPI docs.
+- **Safety first**: Strictly bound to `127.0.0.1` (never `0.0.0.0`), random per-startup session token, **Safe Mode (starts PAUSED)**, big UI Kill Switch, global Windows emergency hotkeys (`Ctrl+Alt+F12` and `Pause`), human mouse-takeover failsafe, and live SSE action log.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Agent["Browser / AI Agent\n(Antigravity, Chrome, etc.)"]
+    subgraph Local["PC Control Bridge (127.0.0.1:8765 only)"]
+        Auth["Per-Startup Token\n(HttpOnly Cookie / Header)"]
+        Cap["ScreenCaptureService\nmss + Win32 DPI V2"]
+        Safe["SafetyController\nKill Switch + Global Hotkeys\n+ Takeover Failsafe + SSE Log"]
+        Win["Win32InputController\nctypes SendInput\n(VirtualDesk + Unicode)"]
+    end
+    OS["Windows Desktop\n(2nd Monitor / Sunshine Virtual Display)"]
+
+    Agent -- "MJPEG Stream + SSE Events" --> Auth --> Cap
+    Agent -- "REST /api/mouse/* & /api/keyboard/*" --> Auth --> Safe --> Win --> OS
+    OS --> Cap
+```
+
+---
+
+## Quick Start (3 Steps)
+
+### Prerequisites
+- **Windows 10 / 11**
+- **Python 3.10+** (or [`uv`](https://docs.astral.sh/uv/))
+
+### 1. Clone the repository
+```powershell
+git clone https://github.com/YOUR_USERNAME/pc-control-bridge.git
+cd pc-control-bridge
+```
+
+### 2. Run the one-click launcher
+Double-click **`start.bat`** or run in PowerShell:
+```powershell
+.\start.ps1
+```
+The script automatically creates a local `.venv`, installs dependencies, and starts the server on `http://127.0.0.1:8765`.
+
+> Optional flags: `.\start.ps1 -Port 8765` or `.\start.ps1 -StartActive` (starts armed instead of Safe Mode).
+
+### 3. Open the launch URL printed in the terminal
+```text
+========================================================================
+  PC Control Bridge v0.1.0  (Localhost Only)
+  Open UI:      http://127.0.0.1:8765/?token=<random-session-token>
+  Swagger Docs: http://127.0.0.1:8765/docs
+  Emergency Kill Switch: Ctrl+Alt+F12  or  Pause key
+========================================================================
+```
+Open the printed `Open UI` URL in your browser (or Antigravity's browser). The token is exchanged for an `HttpOnly; SameSite=Strict` cookie and immediately stripped from the address bar.
+
+---
+
+## Using with Antigravity & a Sunshine Virtual Display
+
+To avoid the "mirror effect" (where the agent sees its own browser window inside the screen capture), dedicate a second monitor or a virtual screen to the agent:
+
+1. **Create a virtual monitor** (if you don't have a 2nd physical monitor):
+   - Use **Sunshine** with the **Virtual Display Driver (VDD / IddSampleDriver)**, or **Parsec VDD**, to add a virtual 1920×1080 display set to **100% scaling** in Windows Display Settings (*Extend these displays*).
+2. **Launch PC Control Bridge** via `.\start.ps1` and open the launch URL in Antigravity's browser on **Monitor 1**.
+3. **Select Monitor 2 (Virtual Display)** from the top dropdown in PC Control Bridge.
+4. **Enable the Grid & Coords toggles** if you want visual `(x, y)` reference lines on the preview.
+5. **Click `PAUSED — CLICK TO RESUME`** when you are ready to grant mouse & keyboard control. Hit **`Ctrl+Alt+F12`**, **`Pause`**, or the big red **`STOP / PAUSE CONTROL`** button at any moment to instantly lock all input.
+
+---
+
+## REST API Reference
+
+Interactive OpenAPI / Swagger documentation is available at `http://127.0.0.1:8765/docs`.
+
+Authenticate API calls using the session cookie or the `X-Session-Token: <token>` / `Authorization: Bearer <token>` header.
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/monitors` | List connected physical & virtual monitors (resolution, virtual offset, DPI, scale %) |
+| `GET` | `/api/screenshot` | Capture JPEG/PNG screenshot (`monitor_id`, `format`, `quality`, `grid=true\|false`) |
+| `GET` | `/api/stream` | Live MJPEG video stream (`monitor_id`, `fps`, `quality`) |
+| `GET` | `/api/status` | Server status, Kill Switch state, and current OS cursor position |
+| `POST` | `/api/mouse/move` | Move cursor to monitor-local physical pixels `(x, y)` |
+| `POST` | `/api/mouse/click` | Click (`left` / `right` / `middle`, `clicks=1..3`) at `(x, y)` |
+| `POST` | `/api/mouse/drag` | Smooth drag-and-drop from `(start_x, start_y)` to `(end_x, end_y)` |
+| `POST` | `/api/mouse/scroll` | Vertical/horizontal scroll (`delta_y`, `delta_x`, optional `(x, y)`) |
+| `POST` | `/api/keyboard/type` | Type arbitrary Unicode text (`AZERTY`/`QWERTY`/accents safe, optional `press_enter`) |
+| `POST` | `/api/keyboard/hotkey` | Send special keys or shortcuts (e.g. `["ctrl", "c"]`, `["alt", "tab"]`) |
+| `POST` | `/api/safety/pause` | Engage Kill Switch immediately (blocks all input with `HTTP 423 Locked`) |
+| `POST` | `/api/safety/resume` | Disengage Kill Switch and arm control |
+| `POST` | `/api/safety/config` | Toggle human mouse-takeover and corner `(0, 0)` failsafes |
+| `GET` | `/api/logs` | Retrieve recent live action log entries |
+| `GET` | `/api/events` | Server-Sent Events stream for real-time Kill Switch & action log updates |
+
+---
+
+## Security
+
+PC Control Bridge grants full local mouse and keyboard control on your Windows session. Treat it with care:
+
+- **Localhost only (`127.0.0.1`)**: The server refuses to bind to `0.0.0.0` or any LAN/public IP address. **Never expose this port through a reverse proxy, tunnel, or port-forward without strong external authentication and isolation.**
+- **Per-startup random token**: A fresh 256-bit token (`secrets.token_urlsafe(32)`) is generated in memory on every launch. No credentials are stored on disk or committed to Git.
+- **Safe Mode by default**: Control starts **PAUSED** (`HTTP 423 Locked` on all mouse/keyboard endpoints) until you explicitly click **Resume**.
+- **Instant Kill Switch (3 layers)**:
+  1. Prominent **`STOP / PAUSE CONTROL`** button in the web UI.
+  2. Global Windows emergency hotkeys (**`Ctrl+Alt+F12`** and **`Pause`**), active even when the browser is not focused.
+  3. **Human takeover failsafe**: Automatically pauses control if the cursor moves to the top-left corner `(0, 0)` or jumps unexpectedly during/right after an injected mouse action.
+- **Monitor bounds enforcement**: Coordinates outside the target monitor's physical dimensions are rejected (`HTTP 422`) so actions cannot spill onto another screen.
+- **Elevation note (UIPI)**: Windows blocks standard-privilege `SendInput` into Administrator windows (UAC/elevated apps). Running PC Control Bridge as a standard (non-admin) user is recommended so an agent cannot interact with elevated system prompts.
+
+---
+
+## Development & Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest -v
+```
+
+---
+
+## Guide rapide (Français)
+
+1. **Cloner et lancer** : double-cliquez sur `start.bat` (ou exécutez `.\start.ps1` dans PowerShell). Le script crée `.venv`, installe les dépendances et démarre le serveur uniquement sur `127.0.0.1:8765`.
+2. **Ouvrir l'interface** : copiez l'URL affichée dans la console (`http://127.0.0.1:8765/?token=...`) dans le navigateur intégré d'Antigravity.
+3. **Choisir un 2ᵉ écran ou écran virtuel Sunshine** : sélectionnez l'écran cible dans la liste en haut pour éviter l'effet miroir, puis activez la **grille** / les **coordonnées** si besoin.
+4. **Sécurité & Kill Switch** : le pont démarre en mode **PAUSED** (aucune action possible tant que vous ne cliquez pas sur *Resume*). À tout moment, cliquez sur **`STOP / PAUSE CONTROL`**, appuyez sur **`Ctrl+Alt+F12`** ou la touche **`Pause`**, ou déplacez votre souris dans le coin haut-gauche `(0, 0)` pour couper immédiatement le contrôle.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).

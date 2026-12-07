@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PC Control Bridge</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1120'/%3E%3Crect x='5' y='7' width='22' height='14' rx='2' fill='none' stroke='%2338bdf8' stroke-width='2.5'/%3E%3Cpath d='M12 25h8M16 21v4' stroke='%2338bdf8' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Session Unlock Overlay (shown only if not authenticated) -->
+  <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-card">
+      <div class="modal-badge">Localhost Security</div>
+      <h2 id="auth-title">Unlock PC Control Bridge</h2>
+      <p class="modal-desc">
+        Paste the per-startup session token printed in your terminal window, or open the full launch URL directly.
+      </p>
+      <form id="auth-form" autocomplete="off">
+        <label for="auth-token-input" class="field-label">Session Token</label>
+        <input
+          id="auth-token-input"
+          type="password"
+          class="input"
+          placeholder="Paste startup token..."
+          required
+        />
+        <div id="auth-error" class="error-text hidden"></div>
+        <button id="auth-submit-btn" type="submit" class="btn btn-primary btn-full">Unlock Session</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Top Navigation & Kill Switch Header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-dot" id="conn-dot" title="Connection status"></span>
+        <h1>PC Control Bridge</h1>
+        <span class="badge badge-localhost" title="Strictly bound to 127.0.0.1">127.0.0.1</span>
+      </div>
+
+      <div class="toolbar-group">
+        <label for="monitor-select" class="sr-only">Monitor</label>
+        <select id="monitor-select" data-testid="monitor-select" class="select select-monitor" aria-label="Select monitor"></select>
+        <button id="refresh-monitors-btn" type="button" class="btn btn-ghost btn-sm" title="Refresh monitor list" aria-label="Refresh monitors">
+          ↻ Monitors
+        </button>
+      </div>
+
+      <div class="toolbar-group">
+        <label class="inline-label" for="fps-select">FPS</label>
+        <select id="fps-select" class="select select-sm" aria-label="Stream FPS">
+          <option value="5">5</option>
+          <option value="10">10</option>
+          <option value="12" selected>12</option>
+          <option value="15">15</option>
+          <option value="24">24</option>
+          <option value="30">30</option>
+        </select>
+
+        <label class="inline-label" for="quality-select">Quality</label>
+        <select id="quality-select" class="select select-sm" aria-label="JPEG quality">
+          <option value="50">50%</option>
+          <option value="75" selected>75%</option>
+          <option value="85">85%</option>
+          <option value="92">92%</option>
+        </select>
+      </div>
+
+      <div class="toolbar-group">
+        <label class="toggle-chip" for="toggle-grid">
+          <input id="toggle-grid" type="checkbox" />
+          <span>Grid</span>
+        </label>
+        <label class="toggle-chip" for="toggle-coords">
+          <input id="toggle-coords" type="checkbox" checked />
+          <span>Coords</span>
+        </label>
+        <a href="/docs" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm" title="OpenAPI / Swagger documentation">
+          API Docs
+        </a>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button
+        id="kill-switch-btn"
+        data-testid="kill-switch-btn"
+        type="button"
+        class="btn-killswitch is-paused"
+        aria-pressed="true"
+      >
+        <span class="ks-indicator"></span>
+        <span class="ks-text-wrap">
+          <strong id="ks-label">PAUSED — CLICK TO RESUME</strong>
+          <small id="ks-sublabel">Emergency Stop: Ctrl+Alt+F12 / Pause</small>
+        </span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <!-- Left Column: Live Screen Preview -->
+    <section class="viewport-panel" aria-label="Live screen preview">
+      <div class="preview-toolbar">
+        <div class="mode-group" role="group" aria-label="Preview click mode">
+          <span class="muted-label">Click Mode:</span>
+          <button type="button" class="mode-btn active" data-mode="left">Left Click</button>
+          <button type="button" class="mode-btn" data-mode="right">Right Click</button>
+          <button type="button" class="mode-btn" data-mode="double">Double Click</button>
+          <button type="button" class="mode-btn" data-mode="move">Move Only</button>
+          <button type="button" class="mode-btn" data-mode="drag">Drag</button>
+        </div>
+
+        <div class="preview-actions">
+          <button id="snapshot-btn" type="button" class="btn btn-ghost btn-sm" title="Open full-resolution screenshot in new tab">
+            Snapshot
+          </button>
+        </div>
+      </div>
+
+      <div id="paused-banner" class="paused-banner" role="status">
+        <span class="paused-banner-icon">⛔</span>
+        <span id="paused-banner-text">Control is PAUSED — all mouse &amp; keyboard input is blocked.</span>
+        <button id="banner-resume-btn" type="button" class="btn btn-success btn-xs">Resume Control</button>
+      </div>
+
+      <div class="stage" id="stage">
+        <div class="stage-media" id="stage-media">
+          <img
+            id="screen-stream"
+            data-testid="screen-stream"
+            alt="Live monitor preview"
+            draggable="false"
+          />
+          <canvas id="overlay-canvas" aria-hidden="true"></canvas>
+        </div>
+        <div id="stream-placeholder" class="stream-placeholder hidden">
+          Connecting to display stream…
+        </div>
+      </div>
+
+      <footer class="coords-bar">
+        <div class="coord-pill">
+          <span class="coord-key">Hover:</span>
+          <code id="hover-coords">—</code>
+        </div>
+        <div class="coord-pill">
+          <span class="coord-key">Last Target:</span>
+          <code id="last-coords">—</code>
+        </div>
+        <div class="coord-pill">
+          <span class="coord-key">Monitor:</span>
+          <code id="monitor-meta">—</code>
+        </div>
+        <div class="coord-pill">
+          <span class="coord-key">OS Cursor:</span>
+          <code id="remote-cursor">—</code>
+        </div>
+      </footer>
+    </section>
+
+    <!-- Right Column: Explicit Controls & Live Log -->
+    <aside class="sidebar" aria-label="Control panel">
+      <!-- Mouse Controls -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Mouse Control</h2>
+          <span class="card-hint">Monitor pixels</span>
+        </div>
+
+        <div class="coord-inputs">
+          <div class="field">
+            <label for="mouse-x" class="field-label">X</label>
+            <input id="mouse-x" data-testid="mouse-x" type="number" min="0" value="0" class="input input-num" />
+          </div>
+          <div class="field">
+            <label for="mouse-y" class="field-label">Y</label>
+            <input id="mouse-y" data-testid="mouse-y" type="number" min="0" value="0" class="input input-num" />
+          </div>
+        </div>
+
+        <div class="btn-grid-4">
+          <button id="btn-mouse-move" type="button" class="btn btn-secondary btn-sm">Move</button>
+          <button id="btn-mouse-left" type="button" class="btn btn-primary btn-sm">Left Click</button>
+          <button id="btn-mouse-right" type="button" class="btn btn-secondary btn-sm">Right Click</button>
+          <button id="btn-mouse-double" type="button" class="btn btn-secondary btn-sm">Double</button>
+        </div>
+
+        <details class="sub-details">
+          <summary>Drag &amp; Drop / Scroll</summary>
+          <div class="details-body">
+            <div class="coord-inputs-4">
+              <div class="field">
+                <label for="drag-x1" class="field-label">Start X</label>
+                <input id="drag-x1" type="number" min="0" value="0" class="input input-num" />
+              </div>
+              <div class="field">
+                <label for="drag-y1" class="field-label">Start Y</label>
+                <input id="drag-y1" type="number" min="0" value="0" class="input input-num" />
+              </div>
+              <div class="field">
+                <label for="drag-x2" class="field-label">End X</label>
+                <input id="drag-x2" type="number" min="0" value="100" class="input input-num" />
+              </div>
+              <div class="field">
+                <label for="drag-y2" class="field-label">End Y</label>
+                <input id="drag-y2" type="number" min="0" value="100" class="input input-num" />
+              </div>
+            </div>
+            <div class="row-actions">
+              <button id="btn-mouse-drag" type="button" class="btn btn-secondary btn-sm">Execute Drag</button>
+              <div class="scroll-group">
+                <input id="scroll-amount" type="number" min="1" max="20" value="3" class="input input-xs" aria-label="Scroll notches" />
+                <button id="btn-scroll-up" type="button" class="btn btn-secondary btn-sm">Scroll ↑</button>
+                <button id="btn-scroll-down" type="button" class="btn btn-secondary btn-sm">Scroll ↓</button>
+              </div>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- Keyboard Controls -->
+      <section class="card">
+        <div class="card-header">
+          <h2>Keyboard Control</h2>
+          <span class="card-hint">Unicode · All layouts</span>
+        </div>
+
+        <label for="type-text-input" class="field-label">Type Text (AZERTY / QWERTY / Accents)</label>
+        <textarea
+          id="type-text-input"
+          data-testid="type-text-input"
+          class="textarea"
+          rows="2"
+          placeholder="Type any Unicode text (e.g. Bonjour, café @ 100€)..."
+        ></textarea>
+        <div class="row-actions">
+          <button id="btn-type-text" type="button" class="btn btn-primary btn-sm">Type Text</button>
+          <button id="btn-type-enter" type="button" class="btn btn-secondary btn-sm">Type + Enter</button>
+          <button id="btn-type-clear" type="button" class="btn btn-ghost btn-sm">Clear</button>
+        </div>
+
+        <div class="section-divider"></div>
+
+        <div class="field-label">Special Keys</div>
+        <div class="key-grid">
+          <button type="button" class="key-btn" data-hotkey="enter">Enter</button>
+          <button type="button" class="key-btn" data-hotkey="esc">Esc</button>
+          <button type="button" class="key-btn" data-hotkey="tab">Tab</button>
+          <button type="button" class="key-btn" data-hotkey="space">Space</button>
+          <button type="button" class="key-btn" data-hotkey="backspace">Backspace</button>
+          <button type="button" class="key-btn" data-hotkey="delete">Delete</button>
+          <button type="button" class="key-btn" data-hotkey="up" aria-label="Arrow Up">↑</button>
+          <button type="button" class="key-btn" data-hotkey="down" aria-label="Arrow Down">↓</button>
+          <button type="button" class="key-btn" data-hotkey="left" aria-label="Arrow Left">←</button>
+          <button type="button" class="key-btn" data-hotkey="right" aria-label="Arrow Right">→</button>
+          <button type="button" class="key-btn" data-hotkey="home">Home</button>
+          <button type="button" class="key-btn" data-hotkey="win">Win</button>
+        </div>
+
+        <div class="section-divider"></div>
+
+        <label for="hotkey-input" class="field-label">Send Hotkey Combination</label>
+        <div class="inline-form">
+          <input
+            id="hotkey-input"
+            data-testid="hotkey-input"
+            type="text"
+            class="input"
+            placeholder="e.g. ctrl+shift+s, alt+tab"
+          />
+          <button id="btn-send-hotkey" type="button" class="btn btn-secondary btn-sm">Send</button>
+        </div>
+        <div class="chip-row">
+          <button type="button" class="chip-btn" data-hotkey="ctrl+c">Ctrl+C</button>
+          <button type="button" class="chip-btn" data-hotkey="ctrl+v">Ctrl+V</button>
+          <button type="button" class="chip-btn" data-hotkey="ctrl+z">Ctrl+Z</button>
+          <button type="button" class="chip-btn" data-hotkey="ctrl+a">Ctrl+A</button>
+          <button type="button" class="chip-btn" data-hotkey="ctrl+s">Ctrl+S</button>
+          <button type="button" class="chip-btn" data-hotkey="alt+tab">Alt+Tab</button>
+          <button type="button" class="chip-btn" data-hotkey="alt+f4">Alt+F4</button>
+        </div>
+      </section>
+
+      <!-- Safety & Failsafe Settings -->
+      <section class="card card-compact">
+        <div class="card-header">
+          <h2>Safety &amp; Failsafe</h2>
+          <span id="hotkeys-badge" class="card-hint">Ctrl+Alt+F12 · Pause</span>
+        </div>
+        <div class="safety-toggles">
+          <label class="switch-row" for="toggle-failsafe">
+            <span>Auto-pause on manual mouse move</span>
+            <input id="toggle-failsafe" type="checkbox" checked />
+          </label>
+          <label class="switch-row" for="toggle-corner-failsafe">
+            <span>Top-left corner (0,0) emergency stop</span>
+            <input id="toggle-corner-failsafe" type="checkbox" checked />
+          </label>
+        </div>
+      </section>
+
+      <!-- Live Action Log -->
+      <section class="card log-card">
+        <div class="card-header">
+          <h2>Live Action Log</h2>
+          <button id="clear-logs-btn" type="button" class="btn btn-ghost btn-xs">Clear</button>
+        </div>
+        <div id="action-log" data-testid="action-log" class="log-list" aria-live="polite"></div>
+      </section>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
