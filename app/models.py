@@ -151,6 +151,19 @@ class VddStatusResponse(BaseModel):
     installed: bool
     enabled: bool
     devices: list[VddDeviceInfo]
+    primary_device: VddDeviceInfo | None = None
     active_virtual_monitor_ids: list[int]
+    virtual_resolutions: list[str] = Field(default_factory=list)
     config_path: str | None = None
     install_command: str
+
+
+class VddToggleRequest(BaseModel):
+    enabled: bool = Field(..., description="True to enable the Virtual Display Driver, False to disable it")
+    instance_id: str | None = Field(None, description="Optional specific PnP InstanceId to toggle")
+
+
+class VddResolutionRequest(BaseModel):
+    monitor_id: int = Field(..., ge=1, description="1-based ID of the active virtual monitor")
+    width: int = Field(..., ge=640, le=7680)
+    height: int = Field(..., ge=480, le=4320)

@@ -38,7 +38,9 @@ from app.models import (
     SafetyConfigRequest,
     SafetyStatus,
     StatusResponse,
+    VddResolutionRequest,
     VddStatusResponse,
+    VddToggleRequest,
 )
 from app.safety import ControlPausedError, SafetyController
 from app.security import (
@@ -51,7 +53,7 @@ from app.security import (
     is_valid_localhost_host,
     is_valid_mutating_origin,
 )
-from app.vdd import get_vdd_status
+from app.vdd import get_vdd_status, set_vdd_enabled, set_virtual_monitor_resolution
 
 logger = logging.getLogger("pc_control_bridge")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -299,6 +301,43 @@ def create_app(
         """Inspect optional Windows Virtual Display Driver (VDD/Sunshine/Parsec) installation and active monitors."""
         monitors = capture.list_monitors()
         return await asyncio.to_thread(get_vdd_status, monitors)
+
+    @app.post("/api/vdd/toggle", response_model=VddStatusResponse, tags=["Display"], dependencies=[Depends(require_auth)])
+    async def toggle_virtual_display(req: VddToggleRequest):
+        """Enable or disable the Virtual Display Driver PnP adapter (triggers Windows UAC confirmation if non-admin)."""
+        try:
+            dev = await asyncio.to_thread(set_vdd_enabled, req.enabled, instance_id=req.instance_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        verb = "Enabled" if req.enabled else "Disabled"
+        safety.record_log(
+            category="system",
+            action="vdd_toggle",
+            details=f"{verb} {dev.friendly_name} ({dev.instance_id})",
+            status="ok",
+        )
+        monitors = await asyncio.to_thread(capture.list_monitors)
+        return await asyncio.to_thread(get_vdd_status, monitors)
+
+    @app.post("/api/vdd/resolution", response_model=ActionResponse, tags=["Display"], dependencies=[Depends(require_auth)])
+    async def set_virtual_display_resolution(req: VddResolutionRequest):
+        """Change resolution on an active virtual monitor instantly (no UAC required)."""
+        try:
+            mon = await asyncio.to_thread(capture.get_monitor, req.monitor_id)
+            await asyncio.to_thread(set_virtual_monitor_resolution, mon, req.width, req.height)
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        details = f"Set Virtual Monitor #{req.monitor_id} resolution to {req.width}x{req.height}"
+        safety.record_log(category="system", action="vdd_resolution", details=details, monitor_id=req.monitor_id)
+        return ActionResponse(action="vdd_resolution", details=details, monitor_id=req.monitor_id)
 
     @app.get("/api/screenshot", tags=["Display"], dependencies=[Depends(require_auth)])
     async def get_screenshot(

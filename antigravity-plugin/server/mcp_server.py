@@ -46,7 +46,7 @@ from app.capture import (
 )
 from app.input_win32 import InputAbortedError, Win32InputController
 from app.safety import ControlPausedError, SafetyController
-from app.vdd import get_vdd_status
+from app.vdd import get_vdd_status, set_vdd_enabled, set_virtual_monitor_resolution
 
 # Log ONLY to stderr — stdout is reserved exclusively for MCP JSON-RPC frames
 logging.basicConfig(
@@ -309,6 +309,37 @@ def _build_tool_definitions() -> list[types.Tool]:
             title="Clear Action Log (UI Only)",
             description="Clear the in-memory live action log from the side-pane UI.",
             inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
+            _meta=APP_ONLY_META,
+        ),
+        types.Tool(
+            name="app_toggle_vdd",
+            title="Enable or Disable Virtual Display Driver (UI Only)",
+            description="Enable or disable the Windows Virtual Display Driver (triggers standard Windows UAC confirmation). Callable ONLY by the human inside the MCP App UI.",
+            inputSchema={
+                "type": "object",
+                "required": ["enabled"],
+                "properties": {
+                    "enabled": {"type": "boolean"},
+                    "instance_id": {"type": "string"},
+                },
+                "additionalProperties": False,
+            },
+            _meta=APP_ONLY_META,
+        ),
+        types.Tool(
+            name="app_set_virtual_resolution",
+            title="Change Virtual Monitor Resolution (UI Only)",
+            description="Switch the resolution of an active virtual monitor instantly (no UAC required). Callable ONLY by the human inside the MCP App UI.",
+            inputSchema={
+                "type": "object",
+                "required": ["monitor_id", "width", "height"],
+                "properties": {
+                    "monitor_id": {"type": "integer", "minimum": 1},
+                    "width": {"type": "integer", "minimum": 640, "maximum": 7680},
+                    "height": {"type": "integer", "minimum": 480, "maximum": 4320},
+                },
+                "additionalProperties": False,
+            },
             _meta=APP_ONLY_META,
         ),
     ]
@@ -759,6 +790,45 @@ class PCControlBridgeMCP:
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text="Action log cleared")],
                 structuredContent={"ok": True, "logs": []},
+                isError=False,
+            )
+
+        if name == "app_toggle_vdd":
+            enable = bool(args["enabled"])
+            inst_id = args.get("instance_id")
+            try:
+                dev = await asyncio.to_thread(set_vdd_enabled, enable, instance_id=inst_id)
+            except (ValueError, RuntimeError) as exc:
+                self.safety.record_log(category="system", action="vdd_toggle", details=str(exc), status="error")
+                return self._error_result(str(exc))
+
+            verb = "Enabled" if enable else "Disabled"
+            msg = f"{verb} {dev.friendly_name} ({dev.instance_id})"
+            self.safety.record_log(category="system", action="vdd_toggle", details=msg, status="ok")
+            snap = await asyncio.to_thread(self._build_panel_snapshot, None, refresh_vdd=True)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=msg)],
+                structuredContent=snap,
+                isError=False,
+            )
+
+        if name == "app_set_virtual_resolution":
+            monitor_id = int(args["monitor_id"])
+            width = int(args["width"])
+            height = int(args["height"])
+            try:
+                mon = await asyncio.to_thread(self.capture.get_monitor, monitor_id)
+                await asyncio.to_thread(set_virtual_monitor_resolution, mon, width, height)
+            except (KeyError, ValueError, RuntimeError) as exc:
+                self.safety.record_log(category="system", action="vdd_resolution", details=str(exc), status="error")
+                return self._error_result(str(exc))
+
+            msg = f"Set Virtual Monitor #{monitor_id} resolution to {width}x{height}"
+            self.safety.record_log(category="system", action="vdd_resolution", details=msg, monitor_id=monitor_id, status="ok")
+            snap = await asyncio.to_thread(self._build_panel_snapshot, monitor_id, refresh_vdd=True)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=msg)],
+                structuredContent=snap,
                 isError=False,
             )
 

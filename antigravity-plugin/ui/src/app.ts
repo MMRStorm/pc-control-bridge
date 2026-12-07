@@ -34,13 +34,23 @@ interface LogEntry {
   status: string;
 }
 
+interface VddDevice {
+  friendly_name: string;
+  instance_id: string;
+  status: string;
+  enabled: boolean;
+}
+
 interface PanelSnapshot {
   selected_monitor_id?: number;
   monitors?: MonitorInfo[];
   vdd?: {
     installed: boolean;
     enabled: boolean;
+    devices?: VddDevice[];
+    primary_device?: VddDevice | null;
     active_virtual_monitor_ids: number[];
+    virtual_resolutions?: string[];
   };
   safety?: SafetyStatus;
   cursor?: { x: number; y: number };
@@ -67,6 +77,8 @@ const state = {
   clickMode: "left" as "left" | "right" | "double" | "move",
   fps: 2,
   polling: false,
+  vddBusy: false,
+  vdd: null as PanelSnapshot["vdd"] | null,
   timer: null as ReturnType<typeof setTimeout> | null,
 };
 
@@ -107,6 +119,11 @@ const els = {
   toggleFailsafe: $<HTMLInputElement>("toggle-failsafe"),
   toggleCorner: $<HTMLInputElement>("toggle-corner"),
   hotkeysInfo: $<HTMLDivElement>("hotkeys-info"),
+  vddDevName: $<HTMLSpanElement>("vdd-dev-name"),
+  btnVddToggle: $<HTMLButtonElement>("btn-vdd-toggle"),
+  vddResWrap: $<HTMLDivElement>("vdd-res-wrap"),
+  vddResSelect: $<HTMLSelectElement>("vdd-res-select"),
+  btnVddRes: $<HTMLButtonElement>("btn-vdd-res"),
   logList: $<HTMLDivElement>("log-list"),
   clearLogsBtn: $<HTMLButtonElement>("clear-logs-btn"),
   toast: $<HTMLDivElement>("toast"),
@@ -177,16 +194,63 @@ function renderMonitors(monitors: MonitorInfo[], selectedId?: number): void {
 
 function renderVdd(vdd: PanelSnapshot["vdd"]): void {
   if (!vdd) return;
+  state.vdd = vdd;
   els.vddPill.className = "pill";
-  if (vdd.active_virtual_monitor_ids?.length) {
+  const primary = vdd.primary_device || vdd.devices?.[0] || null;
+  const activeId = vdd.active_virtual_monitor_ids?.[0] || null;
+
+  if (activeId) {
     els.vddPill.classList.add("pill-ok");
-    els.vddPill.textContent = `VDD #${vdd.active_virtual_monitor_ids[0]}`;
+    els.vddPill.textContent = `VDD #${activeId}`;
   } else if (vdd.installed) {
     els.vddPill.classList.add("pill-warn");
-    els.vddPill.textContent = vdd.enabled ? "VDD Ready" : "VDD Disabled";
+    els.vddPill.textContent = vdd.enabled ? "VDD Ready" : "VDD Off";
   } else {
     els.vddPill.classList.add("pill-muted");
     els.vddPill.textContent = "VDD Optional";
+  }
+
+  // Mini VDD Control card
+  if (!primary) {
+    els.vddDevName.textContent = "Not installed (run setup-vdd.bat)";
+    els.btnVddToggle.disabled = true;
+    els.btnVddToggle.className = "btn btn-sec btn-sm";
+    els.btnVddToggle.textContent = "No VDD Driver";
+    els.vddResWrap.classList.add("hidden");
+    return;
+  }
+
+  els.vddDevName.textContent = primary.friendly_name;
+  els.btnVddToggle.disabled = state.vddBusy;
+  if (primary.enabled) {
+    els.btnVddToggle.className = "btn btn-sm btn-danger-soft";
+    els.btnVddToggle.textContent = state.vddBusy ? "Working…" : "Disable Virtual Screen";
+  } else {
+    els.btnVddToggle.className = "btn btn-sm btn-ok-soft";
+    els.btnVddToggle.textContent = state.vddBusy ? "Working…" : "Enable Virtual Screen";
+  }
+
+  const resolutions = vdd.virtual_resolutions || [];
+  if (activeId && resolutions.length > 0) {
+    const activeMon = state.monitors.find((m) => m.id === activeId);
+    const curRes = activeMon ? `${activeMon.width}x${activeMon.height}` : "";
+    const prevOpts = Array.from(els.vddResSelect.options).map((o) => o.value).join(",");
+    const nextOpts = resolutions.join(",");
+    if (prevOpts !== nextOpts) {
+      els.vddResSelect.replaceChildren();
+      for (const r of resolutions) {
+        const opt = document.createElement("option");
+        opt.value = r;
+        opt.textContent = r;
+        els.vddResSelect.appendChild(opt);
+      }
+      if (curRes && resolutions.includes(curRes)) {
+        els.vddResSelect.value = curRes;
+      }
+    }
+    els.vddResWrap.classList.remove("hidden");
+  } else {
+    els.vddResWrap.classList.add("hidden");
   }
 }
 
@@ -535,6 +599,44 @@ els.toggleCorner.addEventListener("change", async () => {
 els.clearLogsBtn.addEventListener("click", async () => {
   await callTool("app_clear_logs");
   renderLogs([]);
+});
+
+els.btnVddToggle.addEventListener("click", async () => {
+  const primary = state.vdd?.primary_device || state.vdd?.devices?.[0];
+  if (!primary || state.vddBusy) return;
+  const targetEnabled = !primary.enabled;
+  state.vddBusy = true;
+  renderVdd(state.vdd);
+  showToast(targetEnabled ? "Enabling Virtual Screen (approve UAC)…" : "Disabling Virtual Screen (approve UAC)…");
+  try {
+    const snap = await callTool("app_toggle_vdd", {
+      enabled: targetEnabled,
+      instance_id: primary.instance_id,
+    });
+    if (snap) {
+      applySnapshot(snap);
+      showToast(targetEnabled ? "Virtual Screen enabled" : "Virtual Screen disabled");
+    }
+  } finally {
+    state.vddBusy = false;
+    await fetchLiveFrame();
+  }
+});
+
+els.btnVddRes.addEventListener("click", async () => {
+  const activeId = state.vdd?.active_virtual_monitor_ids?.[0];
+  const val = els.vddResSelect.value;
+  if (!activeId || !val.includes("x")) return;
+  const [wStr, hStr] = val.split("x");
+  const width = parseInt(wStr, 10);
+  const height = parseInt(hStr, 10);
+  if (!width || !height) return;
+  const snap = await callTool("app_set_virtual_resolution", { monitor_id: activeId, width, height });
+  if (snap) {
+    applySnapshot(snap);
+    showToast(`Virtual Monitor #${activeId} set to ${width}×${height}`);
+    await fetchLiveFrame();
+  }
 });
 
 // ── Connect & Bootstrap ─────────────────────────────────────────────────────

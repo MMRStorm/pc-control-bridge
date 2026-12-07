@@ -4,18 +4,50 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from app.models import MonitorInfo, VddDeviceInfo
-from app.vdd import get_vdd_status, is_virtual_display_name, parse_pnp_display_devices
+from app.vdd import (
+    get_vdd_status,
+    is_virtual_display_name,
+    parse_pnp_display_devices,
+    select_primary_vdd_device,
+    set_virtual_monitor_resolution,
+    validate_instance_id,
+)
 
 
 def test_is_virtual_display_name_matches_known_drivers() -> None:
     assert is_virtual_display_name("Virtual Display Driver") is True
+    assert is_virtual_display_name("Meta Virtual Monitor") is True
     assert is_virtual_display_name("IddSampleDriver Device") is True
     assert is_virtual_display_name("Parsec Virtual Display Adapter") is True
     assert is_virtual_display_name("SudoVDA Virtual Display") is True
     assert is_virtual_display_name("MttVDD") is True
     assert is_virtual_display_name("NVIDIA GeForce RTX 4080") is False
     assert is_virtual_display_name("AMD Radeon RX 6900 XT") is False
+
+
+def test_validate_instance_id_blocks_injection() -> None:
+    assert validate_instance_id(r"ROOT\DISPLAY\0002") == r"ROOT\DISPLAY\0002"
+    with pytest.raises(ValueError):
+        validate_instance_id("ROOT\\DISPLAY\\0002'; Start-Process calc; #")
+    with pytest.raises(ValueError):
+        validate_instance_id("$(whoami)")
+
+
+def test_select_primary_vdd_prefers_standalone_mtt_vdd_over_parsec() -> None:
+    parsec = VddDeviceInfo(friendly_name="Parsec Virtual Display Adapter", instance_id=r"ROOT\DISPLAY\0000", status="OK", enabled=True)
+    mtt = VddDeviceInfo(friendly_name="Virtual Display Driver", instance_id=r"ROOT\DISPLAY\0002", status="Disabled", enabled=False)
+    chosen = select_primary_vdd_device([parsec, mtt])
+    assert chosen is not None
+    assert chosen.instance_id == r"ROOT\DISPLAY\0002"
+
+
+def test_set_virtual_monitor_resolution_refuses_physical_monitor() -> None:
+    physical = MonitorInfo(id=1, name="Monitor 1 — Primary", device_name=r"\\.\DISPLAY1", left=0, top=0, width=1920, height=1080, is_primary=True, is_virtual=False)
+    with pytest.raises(ValueError, match="non-virtual"):
+        set_virtual_monitor_resolution(physical, 1920, 1080)
 
 
 def test_parse_pnp_display_devices_handles_enabled_and_disabled() -> None:

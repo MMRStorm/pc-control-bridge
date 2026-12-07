@@ -115,6 +115,21 @@
         </div>
       </details>
 
+      <!-- Mini Virtual Display Control (Enable/Disable + Resolution) -->
+      <section class="card vdd-card">
+        <div class="vdd-card-head">
+          <strong>Virtual Display Control</strong>
+          <span id="vdd-dev-name" class="hint">Detecting…</span>
+        </div>
+        <div class="vdd-actions">
+          <button id="btn-vdd-toggle" type="button" class="btn btn-sec btn-sm" disabled>Enable Virtual Screen</button>
+          <div id="vdd-res-wrap" class="vdd-res-wrap hidden">
+            <select id="vdd-res-select" class="select select-sm" aria-label="Virtual screen resolution"></select>
+            <button id="btn-vdd-res" type="button" class="btn btn-pri btn-sm">Apply</button>
+          </div>
+        </div>
+      </section>
+
       <details class="card">
         <summary>Safety &amp; Failsafe Settings</summary>
         <div class="card-body">

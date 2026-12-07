@@ -1,17 +1,25 @@
-"""Optional Windows Virtual Display Driver (VDD) detection helpers.
+"""Optional Windows Virtual Display Driver (VDD) detection & mini-controller.
 
-Read-only by design: inspecting installed PnP virtual display adapters requires no admin
-privileges, while installing/enabling/disabling kernel display drivers is intentionally kept
-as an explicit human action via scripts/vdd.ps1 or setup-vdd.bat.
+Features:
+- Read-only PnP detection of installed virtual display adapters (MTT VDD, IddSampleDriver,
+  Parsec VDD, Sunshine/Apollo SudoVDA, Meta Virtual Monitor).
+- Explicit human-triggered enable/disable of the primary Virtual Display Driver via
+  standard Windows UAC (`Enable-PnpDevice` / `Disable-PnpDevice` with strict InstanceId validation).
+- Instant resolution switching on active virtual monitors via Win32 `ChangeDisplaySettingsExW`
+  (no UAC required, strictly restricted to `is_virtual=True` monitors).
 """
 
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import json
 import logging
 from pathlib import Path
+import re
 import subprocess
 import sys
+import time
 from typing import Any
 
 from app.models import MonitorInfo, VddDeviceInfo, VddStatusResponse
@@ -21,6 +29,7 @@ logger = logging.getLogger(__name__)
 # Known open-source / streaming Windows Indirect Display Driver keywords
 VDD_NAME_KEYWORDS: tuple[str, ...] = (
     "virtual display",
+    "virtual monitor",
     "mttvdd",
     "iddsampledriver",
     "parsec virtual",
@@ -31,8 +40,61 @@ VDD_NAME_KEYWORDS: tuple[str, ...] = (
     "luminoncore",
 )
 
+# Standalone persistent VDD drivers preferred when toggling ON/OFF
+_PRIMARY_VDD_PRIORITY: tuple[str, ...] = (
+    "virtual display driver",
+    "mttvdd",
+    "iddsampledriver",
+    "sudovda",
+    "indirect display",
+)
+
+_SAFE_INSTANCE_ID_RE = re.compile(r"^[A-Za-z0-9\\_&-]{3,200}$")
+
 VDD_INSTALL_COMMAND = "winget install --id=VirtualDrivers.Virtual-Display-Driver -e"
 DEFAULT_VDD_CONFIG_PATH = Path(r"C:\VirtualDisplayDriver\vdd_settings.xml")
+
+# Win32 ChangeDisplaySettingsExW constants
+DM_PELSWIDTH = 0x00080000
+DM_PELSHEIGHT = 0x00100000
+CDS_UPDATEREGISTRY = 0x00000001
+DISP_CHANGE_SUCCESSFUL = 0
+ENUM_CURRENT_SETTINGS = -1
+
+
+class _DEVMODEW(ctypes.Structure):
+    _fields_ = [
+        ("dmDeviceName", ctypes.c_wchar * 32),
+        ("dmSpecVersion", wintypes.WORD),
+        ("dmDriverVersion", wintypes.WORD),
+        ("dmSize", wintypes.WORD),
+        ("dmDriverExtra", wintypes.WORD),
+        ("dmFields", wintypes.DWORD),
+        ("dmPositionX", wintypes.LONG),
+        ("dmPositionY", wintypes.LONG),
+        ("dmDisplayOrientation", wintypes.DWORD),
+        ("dmDisplayFixedOutput", wintypes.DWORD),
+        ("dmColor", ctypes.c_short),
+        ("dmDuplex", ctypes.c_short),
+        ("dmYResolution", ctypes.c_short),
+        ("dmTTOption", ctypes.c_short),
+        ("dmCollate", ctypes.c_short),
+        ("dmFormName", ctypes.c_wchar * 32),
+        ("dmLogPixels", wintypes.WORD),
+        ("dmBitsPerPel", wintypes.DWORD),
+        ("dmPelsWidth", wintypes.DWORD),
+        ("dmPelsHeight", wintypes.DWORD),
+        ("dmDisplayFlags", wintypes.DWORD),
+        ("dmDisplayFrequency", wintypes.DWORD),
+        ("dmICMMethod", wintypes.DWORD),
+        ("dmICMIntent", wintypes.DWORD),
+        ("dmMediaType", wintypes.DWORD),
+        ("dmDitherType", wintypes.DWORD),
+        ("dmReserved1", wintypes.DWORD),
+        ("dmReserved2", wintypes.DWORD),
+        ("dmPanningWidth", wintypes.DWORD),
+        ("dmPanningHeight", wintypes.DWORD),
+    ]
 
 
 def is_virtual_display_name(*texts: str) -> bool:
@@ -41,6 +103,26 @@ def is_virtual_display_name(*texts: str) -> bool:
     if not combined:
         return False
     return any(keyword in combined for keyword in VDD_NAME_KEYWORDS)
+
+
+def validate_instance_id(instance_id: str) -> str:
+    """Strictly validate a Windows PnP InstanceId to prevent any shell/argument injection."""
+    cleaned = instance_id.strip()
+    if not _SAFE_INSTANCE_ID_RE.match(cleaned):
+        raise ValueError(f"Invalid PnP InstanceId format: {instance_id!r}")
+    return cleaned
+
+
+def select_primary_vdd_device(devices: list[VddDeviceInfo]) -> VddDeviceInfo | None:
+    """Choose the best standalone VDD adapter to toggle (preferring MTT VDD over Parsec/Meta)."""
+    if not devices:
+        return None
+    for kw in _PRIMARY_VDD_PRIORITY:
+        for dev in devices:
+            name_low = dev.friendly_name.lower()
+            if kw in name_low and "parsec" not in name_low:
+                return dev
+    return devices[0]
 
 
 def parse_pnp_display_devices(raw_items: list[dict[str, Any]]) -> list[VddDeviceInfo]:
@@ -103,23 +185,140 @@ def query_pnp_vdd_devices() -> list[VddDeviceInfo]:
         return []
 
 
+def list_display_resolutions(device_name: str) -> list[str]:
+    """Query supported WxH resolutions advertised by a Windows display device."""
+    if sys.platform != "win32" or not device_name:
+        return []
+    user32 = ctypes.windll.user32
+    dm = _DEVMODEW()
+    dm.dmSize = ctypes.sizeof(_DEVMODEW)
+    modes: set[tuple[int, int]] = set()
+    idx = 0
+    while user32.EnumDisplaySettingsW(device_name, idx, ctypes.byref(dm)):
+        w, h = int(dm.dmPelsWidth), int(dm.dmPelsHeight)
+        if w >= 640 and h >= 480:
+            modes.add((w, h))
+        idx += 1
+        if idx > 512:
+            break
+    return [f"{w}x{h}" for w, h in sorted(modes)]
+
+
+def set_virtual_monitor_resolution(monitor: MonitorInfo, width: int, height: int) -> None:
+    """Change resolution on an active virtual monitor via Win32 ChangeDisplaySettingsExW (no UAC)."""
+    if not monitor.is_virtual:
+        raise ValueError(f"Refusing to change resolution on non-virtual monitor #{monitor.id} ({monitor.name}).")
+    if sys.platform != "win32":
+        raise RuntimeError("Changing Windows display resolution requires Windows.")
+    if not monitor.device_name:
+        raise ValueError(f"Monitor #{monitor.id} has no Windows device name.")
+
+    user32 = ctypes.windll.user32
+    dm = _DEVMODEW()
+    dm.dmSize = ctypes.sizeof(_DEVMODEW)
+    if not user32.EnumDisplaySettingsW(monitor.device_name, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)):
+        raise RuntimeError(f"Could not read current display mode for {monitor.device_name}.")
+
+    dm.dmPelsWidth = int(width)
+    dm.dmPelsHeight = int(height)
+    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT
+
+    rc = int(user32.ChangeDisplaySettingsExW(monitor.device_name, ctypes.byref(dm), None, CDS_UPDATEREGISTRY, None))
+    if rc != DISP_CHANGE_SUCCESSFUL:
+        raise RuntimeError(
+            f"Windows rejected resolution {width}x{height} on {monitor.device_name} (code={rc})."
+        )
+
+
+def set_vdd_enabled(enable: bool, *, instance_id: str | None = None) -> VddDeviceInfo:
+    """Enable or disable the Virtual Display Driver PnP device (triggers standard Windows UAC if non-admin)."""
+    if sys.platform != "win32":
+        raise RuntimeError("Virtual Display Driver toggle requires Windows.")
+
+    devices = query_pnp_vdd_devices()
+    if not devices:
+        raise RuntimeError("No Virtual Display Driver found. Run setup-vdd.bat or .\\scripts\\vdd.ps1 install first.")
+
+    if instance_id:
+        safe_id = validate_instance_id(instance_id)
+        target = next((d for d in devices if d.instance_id.lower() == safe_id.lower()), None)
+        if target is None:
+            raise ValueError(f"Virtual Display Driver device {safe_id!r} not found.")
+    else:
+        target = select_primary_vdd_device(devices)
+        if target is None:
+            raise RuntimeError("No toggleable Virtual Display Driver device found.")
+        safe_id = validate_instance_id(target.instance_id)
+
+    cmdlet = "Enable-PnpDevice" if enable else "Disable-PnpDevice"
+    # Check if already elevated; otherwise invoke standard Windows UAC RunAs prompt
+    is_admin = False
+    try:
+        is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except OSError:
+        is_admin = False
+
+    inner_cmd = f"{cmdlet} -InstanceId '{safe_id}' -Confirm:$false"
+    if is_admin:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", inner_cmd],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    else:
+        elev_script = (
+            "$p = Start-Process -FilePath 'powershell.exe' "
+            f"-ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-Command',\"{inner_cmd}\") "
+            "-Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", elev_script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(
+            f"Failed to {'enable' if enable else 'disable'} {target.friendly_name} "
+            f"(UAC cancelled or error code {proc.returncode}): {err[:160]}"
+        )
+
+    time.sleep(1.5)
+    refreshed = query_pnp_vdd_devices()
+    updated = next((d for d in refreshed if d.instance_id.lower() == safe_id.lower()), target)
+    return updated
+
+
 def get_vdd_status(
     monitors: list[MonitorInfo],
     *,
     devices: list[VddDeviceInfo] | None = None,
     config_path: Path = DEFAULT_VDD_CONFIG_PATH,
 ) -> VddStatusResponse:
-    """Build combined Virtual Display Driver installation & active monitor status."""
+    """Build combined Virtual Display Driver installation, active monitor, and resolution status."""
     vdd_devices = query_pnp_vdd_devices() if devices is None else devices
-    active_virtual_ids = [m.id for m in monitors if m.is_virtual]
+    primary_dev = select_primary_vdd_device(vdd_devices)
+    active_virtual_mons = [m for m in monitors if m.is_virtual]
+    active_virtual_ids = [m.id for m in active_virtual_mons]
     installed = bool(vdd_devices) or bool(active_virtual_ids)
-    enabled = any(d.enabled for d in vdd_devices) or bool(active_virtual_ids)
+    enabled = (primary_dev.enabled if primary_dev else False) or bool(active_virtual_ids)
+
+    resolutions: list[str] = []
+    if active_virtual_mons and active_virtual_mons[0].device_name:
+        resolutions = list_display_resolutions(active_virtual_mons[0].device_name)
 
     return VddStatusResponse(
         installed=installed,
         enabled=enabled,
         devices=vdd_devices,
+        primary_device=primary_dev,
         active_virtual_monitor_ids=active_virtual_ids,
+        virtual_resolutions=resolutions,
         config_path=str(config_path) if config_path.exists() else None,
         install_command=VDD_INSTALL_COMMAND,
     )

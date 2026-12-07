@@ -354,6 +354,45 @@ html, body {
 
 .hint { font-size: 11px; color: var(--muted); }
 
+.vdd-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vdd-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.vdd-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vdd-res-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn-danger-soft {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.btn-ok-soft {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
 .log-card {
   flex: 1;
   display: flex;

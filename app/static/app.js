@@ -87,6 +87,10 @@
     vddBadge: document.getElementById("vdd-badge"),
     vddSummary: document.getElementById("vdd-summary"),
     btnSelectVdd: document.getElementById("btn-select-vdd"),
+    vddControlRow: document.getElementById("vdd-control-row"),
+    btnVddToggle: document.getElementById("btn-vdd-toggle"),
+    vddResSelect: document.getElementById("vdd-res-select"),
+    btnVddRes: document.getElementById("btn-vdd-res"),
     toggleFailsafe: document.getElementById("toggle-failsafe"),
     toggleCornerFailsafe: document.getElementById("toggle-corner-failsafe"),
     actionLog: document.getElementById("action-log"),
@@ -225,19 +229,20 @@
       const vdd = await api("/api/vdd");
       state.vdd = vdd;
       els.vddBadge.className = "vdd-badge";
+      const primary = vdd.primary_device || vdd.devices?.[0] || null;
+      const activeId = vdd.active_virtual_monitor_ids?.[0] || null;
 
-      if (vdd.active_virtual_monitor_ids && vdd.active_virtual_monitor_ids.length > 0) {
-        const vid = vdd.active_virtual_monitor_ids[0];
+      if (activeId) {
         els.vddBadge.classList.add("vdd-active");
-        els.vddBadge.textContent = `Active (#${vid})`;
-        const devName = vdd.devices?.[0]?.friendly_name || "Virtual Display";
+        els.vddBadge.textContent = `Active (#${activeId})`;
+        const devName = primary?.friendly_name || "Virtual Display";
         els.vddSummary.textContent = `${devName} ready — dedicated screen active.`;
         els.btnSelectVdd.classList.remove("hidden");
-        els.btnSelectVdd.dataset.monitorId = String(vid);
+        els.btnSelectVdd.dataset.monitorId = String(activeId);
       } else if (vdd.installed && !vdd.enabled) {
         els.vddBadge.classList.add("vdd-disabled");
-        els.vddBadge.textContent = "Installed (Disabled)";
-        els.vddSummary.textContent = "Run setup-vdd.bat or .\\scripts\\vdd.ps1 enable to activate.";
+        els.vddBadge.textContent = "Installed (Off)";
+        els.vddSummary.textContent = `${primary?.friendly_name || "VDD"} is disabled.`;
         els.btnSelectVdd.classList.add("hidden");
       } else if (vdd.installed && vdd.enabled) {
         els.vddBadge.classList.add("vdd-disabled");
@@ -250,9 +255,35 @@
         els.vddSummary.textContent = "No virtual display installed (physical monitors work as-is).";
         els.btnSelectVdd.classList.add("hidden");
       }
+
+      if (primary) {
+        els.vddControlRow.classList.remove("hidden");
+        els.btnVddToggle.textContent = primary.enabled ? "Disable Virtual Screen" : "Enable Virtual Screen";
+        const resList = vdd.virtual_resolutions || [];
+        if (activeId && resList.length > 0) {
+          els.vddResSelect.replaceChildren();
+          for (const r of resList) {
+            const opt = document.createElement("option");
+            opt.value = r;
+            opt.textContent = r;
+            els.vddResSelect.appendChild(opt);
+          }
+          const activeMon = state.monitors.find((m) => m.id === activeId);
+          const cur = activeMon ? `${activeMon.width}x${activeMon.height}` : "";
+          if (cur && resList.includes(cur)) els.vddResSelect.value = cur;
+          els.vddResSelect.classList.remove("hidden");
+          els.btnVddRes.classList.remove("hidden");
+        } else {
+          els.vddResSelect.classList.add("hidden");
+          els.btnVddRes.classList.add("hidden");
+        }
+      } else {
+        els.vddControlRow.classList.add("hidden");
+      }
     } catch {
       els.vddBadge.className = "vdd-badge vdd-none";
       els.vddBadge.textContent = "Optional";
+      els.vddControlRow.classList.add("hidden");
     }
   }
 
@@ -698,6 +729,48 @@
     updateMonitorMeta();
     restartStream();
     showToast(`Switched to Virtual Display #${vid}`);
+  });
+
+  els.btnVddToggle.addEventListener("click", async () => {
+    const primary = state.vdd?.primary_device || state.vdd?.devices?.[0];
+    if (!primary) return;
+    const nextEnabled = !primary.enabled;
+    els.btnVddToggle.disabled = true;
+    showToast(nextEnabled ? "Enabling Virtual Screen (approve UAC)…" : "Disabling Virtual Screen (approve UAC)…");
+    try {
+      await api("/api/vdd/toggle", {
+        method: "POST",
+        body: JSON.stringify({ enabled: nextEnabled, instance_id: primary.instance_id }),
+      });
+      await loadMonitors();
+      await loadVddStatus();
+      showToast(nextEnabled ? "Virtual Screen enabled" : "Virtual Screen disabled");
+    } catch {
+      // Handled by api()
+    } finally {
+      els.btnVddToggle.disabled = false;
+    }
+  });
+
+  els.btnVddRes.addEventListener("click", async () => {
+    const activeId = state.vdd?.active_virtual_monitor_ids?.[0];
+    const val = els.vddResSelect.value;
+    if (!activeId || !val.includes("x")) return;
+    const [wStr, hStr] = val.split("x");
+    const width = parseInt(wStr, 10);
+    const height = parseInt(hStr, 10);
+    if (!width || !height) return;
+    try {
+      await api("/api/vdd/resolution", {
+        method: "POST",
+        body: JSON.stringify({ monitor_id: activeId, width, height }),
+      });
+      await loadMonitors();
+      await loadVddStatus();
+      showToast(`Virtual Monitor #${activeId} set to ${width}×${height}`);
+    } catch {
+      // Handled by api()
+    }
   });
 
   els.fpsSelect.addEventListener("change", () => {

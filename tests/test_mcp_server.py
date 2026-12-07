@@ -117,7 +117,14 @@ def test_mcp_tool_metadata_enforces_entrypoints_and_app_only_visibility() -> Non
     assert ep_types == {"aux_pane", "global"}
 
     # Human-only tools MUST have visibility: ["app"] (hidden from AI model)
-    for app_only_name in ("app_resume_control", "app_get_live_frame", "app_update_safety_config", "app_clear_logs"):
+    for app_only_name in (
+        "app_resume_control",
+        "app_get_live_frame",
+        "app_update_safety_config",
+        "app_clear_logs",
+        "app_toggle_vdd",
+        "app_set_virtual_resolution",
+    ):
         assert tools[app_only_name]["_meta"]["ui"]["visibility"] == ["app"]
 
     # Model-facing safety_pause is NOT hidden from model
