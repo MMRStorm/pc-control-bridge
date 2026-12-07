@@ -48,7 +48,7 @@ flowchart LR
 
 ### 1. Clone the repository
 ```powershell
-git clone https://github.com/YOUR_USERNAME/pc-control-bridge.git
+git clone https://github.com/MMRStorm/pc-control-bridge.git
 cd pc-control-bridge
 ```
 
