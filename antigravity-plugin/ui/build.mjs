@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -21,11 +22,19 @@ const bundledJs = jsResult.outputFiles[0].text.replace(/<\/script>/gi, "<\\/scri
 const cssText = fs.readFileSync(path.join(srcDir, "styles.css"), "utf8");
 const template = fs.readFileSync(path.join(srcDir, "template.html"), "utf8");
 
+// Use callback functions in replace() so '$' patterns in minified JS/CSS are never interpreted
 const finalHtml = template
-  .replace("/*__INLINE_CSS__*/", cssText)
-  .replace("/*__INLINE_JS__*/", bundledJs);
+  .replace("/*__INLINE_CSS__*/", () => cssText)
+  .replace("/*__INLINE_JS__*/", () => bundledJs);
+
+// Verify extracted inline script parses cleanly as valid JS
+const scriptMatch = finalHtml.match(/<script>([\s\S]*?)<\/script>/);
+if (!scriptMatch) {
+  throw new Error("Inline <script> block not found in built HTML.");
+}
+new vm.Script(scriptMatch[1]);
 
 const outFile = path.join(distDir, "app.html");
 fs.writeFileSync(outFile, finalHtml, "utf8");
 const kb = (Buffer.byteLength(finalHtml, "utf8") / 1024).toFixed(1);
-console.log(`Built self-contained MCP App -> ${outFile} (${kb} KB)`);
+console.log(`Built & verified self-contained MCP App -> ${outFile} (${kb} KB)`);
