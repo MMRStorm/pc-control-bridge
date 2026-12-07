@@ -341,6 +341,23 @@ class Win32InputController:
             )
         return events
 
+    def _sleep_with_abort(
+        self,
+        duration_s: float,
+        abort_check: Callable[[], None] | None = None,
+    ) -> None:
+        """Sleep for duration_s in small slices, checking abort_check frequently for instant Kill Switch response."""
+        if duration_s <= 0:
+            return
+        deadline = time.perf_counter() + duration_s
+        while True:
+            if abort_check is not None:
+                abort_check()
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.025, remaining))
+
     def move(self, abs_x: int, abs_y: int) -> None:
         """Move cursor to exact virtual-desktop physical pixel coordinates."""
         self._send_inputs([self._make_mouse_move(abs_x, abs_y)])
@@ -351,19 +368,27 @@ class Win32InputController:
         abs_y: int,
         button: str = "left",
         clicks: int = 1,
+        hold_ms: int = 15,
+        abort_check: Callable[[], None] | None = None,
     ) -> None:
-        """Move to (abs_x, abs_y) and click the requested button N times."""
+        """Move to (abs_x, abs_y) and click/hold the requested button N times (always releasing on abort)."""
         if button not in BUTTON_FLAGS:
             raise ValueError(f"Unsupported mouse button: {button!r}")
         down_flag, up_flag = BUTTON_FLAGS[button]
+        hold_s = max(0.0, hold_ms / 1000.0)
 
         self.move(abs_x, abs_y)
         time.sleep(0.015)
 
         for i in range(clicks):
+            if abort_check is not None:
+                abort_check()
             self._send_inputs([self._make_mouse_flag(down_flag)])
-            time.sleep(0.015)
-            self._send_inputs([self._make_mouse_flag(up_flag)])
+            try:
+                self._sleep_with_abort(hold_s, abort_check=abort_check)
+            finally:
+                # Always release the mouse button even if aborted mid-hold
+                self._send_inputs([self._make_mouse_flag(up_flag)])
             if i + 1 < clicks:
                 time.sleep(0.035)
 
@@ -458,19 +483,27 @@ class Win32InputController:
                 [self._make_vk_event(VK_MAP["enter"], False), self._make_vk_event(VK_MAP["enter"], True)]
             )
 
-    def hotkey(self, keys: list[str]) -> None:
-        """Press a combination of keys simultaneously and always release all keys in reverse order."""
+    def hotkey(
+        self,
+        keys: list[str],
+        hold_ms: int = 20,
+        abort_check: Callable[[], None] | None = None,
+    ) -> None:
+        """Press and hold a combination of keys for hold_ms, always releasing all keys in reverse order."""
         if not keys:
             raise ValueError("Hotkey list cannot be empty.")
 
         vks = [resolve_vk(k) for k in keys]
+        hold_s = max(0.0, hold_ms / 1000.0)
         pressed: list[int] = []
         try:
             for vk in vks:
+                if abort_check is not None:
+                    abort_check()
                 self._send_inputs([self._make_vk_event(vk, key_up=False)])
                 pressed.append(vk)
                 time.sleep(0.012)
-            time.sleep(0.02)
+            self._sleep_with_abort(hold_s, abort_check=abort_check)
         finally:
             for vk in reversed(pressed):
                 try:

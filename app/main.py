@@ -318,24 +318,32 @@ def create_app(
 
     @app.post("/api/mouse/click", response_model=ActionResponse, tags=["Mouse"], dependencies=[Depends(require_auth)])
     async def mouse_click(req: MouseClickRequest):
-        """Move and click (left/right/middle, single/double) at monitor-local pixels (x, y)."""
+        """Move and click/hold (left/right/middle, single/double, optional hold_ms) at monitor-local pixels (x, y)."""
         abs_x, abs_y = _resolve_target(req.monitor_id, req.x, req.y)
         click_label = "Double-click" if req.clicks == 2 else f"{req.clicks}x click" if req.clicks > 2 else "Click"
-        details = f"{click_label} ({req.button}) at ({req.x}, {req.y}) on monitor {req.monitor_id}"
+        hold_str = f", hold={req.hold_ms}ms" if req.hold_ms != 15 else ""
+        details = f"{click_label} ({req.button}{hold_str}) at ({req.x}, {req.y}) on monitor {req.monitor_id}"
 
         def _exec() -> None:
             with safety.input_lock:
                 safety.assert_allowed("mouse", "click", details, monitor_id=req.monitor_id)
                 safety.mark_action_start()
                 try:
-                    win_input.click(abs_x, abs_y, button=req.button, clicks=req.clicks)
+                    win_input.click(
+                        abs_x,
+                        abs_y,
+                        button=req.button,
+                        clicks=req.clicks,
+                        hold_ms=req.hold_ms,
+                        abort_check=lambda: safety.assert_not_aborted(),
+                    )
                 finally:
                     safety.mark_action_end((abs_x, abs_y))
                 safety.record_log(category="mouse", action="click", details=details, monitor_id=req.monitor_id)
 
         try:
             await asyncio.to_thread(_exec)
-        except ControlPausedError as exc:
+        except (ControlPausedError, InputAbortedError) as exc:
             raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
 
         return ActionResponse(action="click", details=details, monitor_id=req.monitor_id)
@@ -460,23 +468,28 @@ def create_app(
 
     @app.post("/api/keyboard/hotkey", response_model=ActionResponse, tags=["Keyboard"], dependencies=[Depends(require_auth)])
     async def keyboard_hotkey(req: KeyboardHotkeyRequest):
-        """Send a special key or simultaneous hotkey combination (e.g. ['ctrl', 'c'], ['alt', 'tab'])."""
+        """Send a special key or simultaneous hotkey combination (optional hold_ms up to 10s)."""
         combo = "+".join(req.keys)
-        details = f"Hotkey [{combo}]"
+        hold_str = f" (hold={req.hold_ms}ms)" if req.hold_ms != 20 else ""
+        details = f"Hotkey [{combo}]{hold_str}"
 
         def _exec() -> None:
             with safety.input_lock:
                 safety.assert_allowed("keyboard", "hotkey", details)
                 safety.mark_action_start()
                 try:
-                    win_input.hotkey(req.keys)
+                    win_input.hotkey(
+                        req.keys,
+                        hold_ms=req.hold_ms,
+                        abort_check=lambda: safety.assert_not_aborted(),
+                    )
                 finally:
                     safety.mark_action_end(None)
                 safety.record_log(category="keyboard", action="hotkey", details=details)
 
         try:
             await asyncio.to_thread(_exec)
-        except ControlPausedError as exc:
+        except (ControlPausedError, InputAbortedError) as exc:
             raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
         except ValueError as exc:
             safety.record_log(category="keyboard", action="hotkey", details=f"Invalid hotkey: {exc}", status="error")

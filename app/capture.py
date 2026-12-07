@@ -120,14 +120,20 @@ def get_virtual_desktop_bounds() -> dict[str, int]:
         }
 
 
-def get_cursor_position() -> tuple[int, int]:
-    """Return current Windows cursor position in physical virtual-desktop coordinates."""
+def get_cursor_position_checked() -> tuple[int, int] | None:
+    """Return physical cursor position, or None if Windows blocked GetCursorPos (e.g. UAC / Secure Desktop)."""
     if sys.platform != "win32":
         return (0, 0)
     pt = _POINT()
     if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
         return (int(pt.x), int(pt.y))
-    return (0, 0)
+    return None
+
+
+def get_cursor_position() -> tuple[int, int]:
+    """Return current Windows cursor position in physical virtual-desktop coordinates."""
+    pos = get_cursor_position_checked()
+    return pos if pos is not None else (0, 0)
 
 
 def _query_win32_monitor_metadata() -> dict[tuple[int, int, int, int], dict[str, object]]:

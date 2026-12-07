@@ -1,5 +1,6 @@
 param(
     [int]$Port = 8765,
+    [switch]$StrictPort,
     [switch]$StartActive,
     [switch]$WithVirtualDisplay,
     [switch]$DisableVirtualDisplayOnExit
@@ -63,8 +64,43 @@ if ($ReqHash -ne $CurrentHash) {
     Set-Content -Path $StampFile -Value $ReqHash -NoNewline
 }
 
+function Test-TcpPortAvailable {
+    param([int]$CheckPort)
+    $listener = $null
+    try {
+        $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $CheckPort)
+        $listener.Start()
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($listener) { $listener.Stop() }
+    }
+}
+
+$SelectedPort = $Port
+if (-not (Test-TcpPortAvailable -CheckPort $SelectedPort)) {
+    if ($StrictPort) {
+        Write-Host "[PC Control Bridge] ERROR: Port $SelectedPort is already in use (-StrictPort specified)." -ForegroundColor Red
+        exit 1
+    }
+    $found = $false
+    for ($p = $Port + 1; $p -le ($Port + 25); $p++) {
+        if (Test-TcpPortAvailable -CheckPort $p) {
+            Write-Host "[PC Control Bridge] Port $SelectedPort is already in use -> automatically switching to port $p." -ForegroundColor Yellow
+            $SelectedPort = $p
+            $found = $true
+            break
+        }
+    }
+    if (-not $found) {
+        Write-Host "[PC Control Bridge] ERROR: Could not find a free port between $Port and $($Port + 25)." -ForegroundColor Red
+        exit 1
+    }
+}
+
 $env:PCB_HOST = "127.0.0.1"
-$env:PCB_PORT = "$Port"
+$env:PCB_PORT = "$SelectedPort"
 if ($StartActive) {
     $env:PCB_START_PAUSED = "false"
 }
@@ -80,9 +116,9 @@ if ($WithVirtualDisplay -and (Test-Path $VddScript)) {
     }
 }
 
-Write-Host "[PC Control Bridge] Starting local server on http://127.0.0.1:$Port ..." -ForegroundColor Green
+Write-Host "[PC Control Bridge] Starting local server on http://127.0.0.1:$SelectedPort ..." -ForegroundColor Green
 try {
-    & $VenvPython -m uvicorn app.main:app --host 127.0.0.1 --port $Port
+    & $VenvPython -m uvicorn app.main:app --host 127.0.0.1 --port $SelectedPort
 } finally {
     if ($DisableVirtualDisplayOnExit -and (Test-Path $VddScript)) {
         Write-Host "[PC Control Bridge] Disabling optional Virtual Display Driver..." -ForegroundColor Cyan

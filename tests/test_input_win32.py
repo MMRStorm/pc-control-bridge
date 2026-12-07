@@ -203,3 +203,42 @@ def test_hotkey_releases_already_pressed_modifiers_on_mid_combo_error() -> None:
     # 'shift' and 'ctrl' MUST still be released in reverse order in finally
     released = [(e.ki.wVk, bool(e.ki.dwFlags & KEYEVENTF_KEYUP)) for e in ctrl.all_events[2:]]
     assert released == [(VK_MAP["shift"], True), (VK_MAP["ctrl"], True)]
+
+
+def test_click_hold_always_releases_button_when_aborted_mid_hold() -> None:
+    ctrl = RecordingWin32Controller()
+    checks = {"n": 0}
+
+    def abort_during_hold() -> None:
+        checks["n"] += 1
+        # 1st check is pre-press, 2nd check is inside _sleep_with_abort while button is held
+        if checks["n"] >= 2:
+            raise InputAbortedError("Kill switch during click hold")
+
+    with pytest.raises(InputAbortedError):
+        ctrl.click(100, 100, button="left", clicks=1, hold_ms=500, abort_check=abort_during_hold)
+
+    flags = [e.mi.dwFlags for e in ctrl.all_events]
+    assert MOUSEEVENTF_LEFTDOWN in flags
+    assert flags[-1] == MOUSEEVENTF_LEFTUP
+
+
+def test_hotkey_hold_always_releases_keys_in_reverse_when_aborted_mid_hold() -> None:
+    ctrl = RecordingWin32Controller()
+    checks = {"n": 0}
+
+    def abort_during_hold() -> None:
+        checks["n"] += 1
+        # Allow 2 key presses ('shift', 'w'), then abort during hold sleep
+        if checks["n"] >= 3:
+            raise InputAbortedError("Kill switch during key hold")
+
+    with pytest.raises(InputAbortedError):
+        ctrl.hotkey(["shift", "w"], hold_ms=500, abort_check=abort_during_hold)
+
+    evs = ctrl.all_events
+    assert [e.ki.wVk for e in evs[:2]] == [VK_MAP["shift"], VK_MAP["w"]]
+    assert [(e.ki.wVk, bool(e.ki.dwFlags & KEYEVENTF_KEYUP)) for e in evs[2:]] == [
+        (VK_MAP["w"], True),
+        (VK_MAP["shift"], True),
+    ]

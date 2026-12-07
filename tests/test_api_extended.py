@@ -57,8 +57,9 @@ class _ControllableInput:
     def move(self, abs_x: int, abs_y: int) -> None:
         self.cursor = (abs_x, abs_y)
 
-    def click(self, abs_x: int, abs_y: int, button: str = "left", clicks: int = 1) -> None:
+    def click(self, abs_x: int, abs_y: int, button: str = "left", clicks: int = 1, hold_ms: int = 15, abort_check=None) -> None:
         self.cursor = (abs_x, abs_y)
+        self.last_click_hold_ms = hold_ms
 
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int, button: str = "left", duration_ms: int = 250, abort_check=None) -> None:
         if self.abort_drag:
@@ -71,10 +72,11 @@ class _ControllableInput:
     def type_text(self, text: str, interval_ms: int = 8, press_enter: bool = False, abort_check=None) -> None:
         pass
 
-    def hotkey(self, keys: list[str]) -> None:
+    def hotkey(self, keys: list[str], hold_ms: int = 20, abort_check=None) -> None:
         from app.input_win32 import resolve_vk
         for k in keys:
             resolve_vk(k)
+        self.last_hotkey_hold_ms = hold_ms
 
 
 @pytest.fixture()
@@ -166,6 +168,27 @@ def test_error_status_codes_404_422_423_503(env) -> None:
         headers=headers,
     )
     assert r_drag.status_code == 423
+
+    # Custom hold_ms accepted & out-of-range hold_ms rejected with 422
+    r_hold_click = client.post(
+        "/api/mouse/click",
+        json={"monitor_id": 1, "x": 50, "y": 50, "hold_ms": 400},
+        headers=headers,
+    )
+    assert r_hold_click.status_code == 200
+    assert inp.last_click_hold_ms == 400
+    assert "hold=400ms" in r_hold_click.json()["details"]
+
+    assert client.post(
+        "/api/mouse/click",
+        json={"monitor_id": 1, "x": 50, "y": 50, "hold_ms": 15000},
+        headers=headers,
+    ).status_code == 422
+    assert client.post(
+        "/api/keyboard/hotkey",
+        json={"keys": ["w"], "hold_ms": 15000},
+        headers=headers,
+    ).status_code == 422
 
 
 def test_safety_config_and_logs_clear(env) -> None:

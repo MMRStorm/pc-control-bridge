@@ -63,6 +63,7 @@
     remoteCursor: document.getElementById("remote-cursor"),
     mouseX: document.getElementById("mouse-x"),
     mouseY: document.getElementById("mouse-y"),
+    mouseHoldMs: document.getElementById("mouse-hold-ms"),
     btnMouseMove: document.getElementById("btn-mouse-move"),
     btnMouseLeft: document.getElementById("btn-mouse-left"),
     btnMouseRight: document.getElementById("btn-mouse-right"),
@@ -80,6 +81,7 @@
     btnTypeEnter: document.getElementById("btn-type-enter"),
     btnTypeClear: document.getElementById("btn-type-clear"),
     hotkeyInput: document.getElementById("hotkey-input"),
+    keyHoldMs: document.getElementById("key-hold-ms"),
     btnSendHotkey: document.getElementById("btn-send-hotkey"),
     hotkeysBadge: document.getElementById("hotkeys-badge"),
     vddBadge: document.getElementById("vdd-badge"),
@@ -456,6 +458,9 @@
     drawOverlay();
   });
 
+  const readMouseHoldMs = () => Math.min(10000, Math.max(0, parseInt(els.mouseHoldMs.value, 10) || 15));
+  const readKeyHoldMs = () => Math.min(10000, Math.max(0, parseInt(els.keyHoldMs.value, 10) || 20));
+
   els.stageMedia.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     const pos = clientToMonitorCoords(e.clientX, e.clientY);
@@ -469,6 +474,7 @@
         y: pos.y,
         button: "right",
         clicks: 1,
+        hold_ms: readMouseHoldMs(),
       }),
     }).catch(() => {});
   });
@@ -521,17 +527,17 @@
     } else if (state.clickMode === "right") {
       api("/api/mouse/click", {
         method: "POST",
-        body: JSON.stringify({ monitor_id: state.selectedMonitorId, x: end.x, y: end.y, button: "right", clicks: 1 }),
+        body: JSON.stringify({ monitor_id: state.selectedMonitorId, x: end.x, y: end.y, button: "right", clicks: 1, hold_ms: readMouseHoldMs() }),
       }).catch(() => {});
     } else if (state.clickMode === "double") {
       api("/api/mouse/click", {
         method: "POST",
-        body: JSON.stringify({ monitor_id: state.selectedMonitorId, x: end.x, y: end.y, button: "left", clicks: 2 }),
+        body: JSON.stringify({ monitor_id: state.selectedMonitorId, x: end.x, y: end.y, button: "left", clicks: 2, hold_ms: readMouseHoldMs() }),
       }).catch(() => {});
     } else {
       api("/api/mouse/click", {
         method: "POST",
-        body: JSON.stringify({ monitor_id: state.selectedMonitorId, x: end.x, y: end.y, button: "left", clicks: 1 }),
+        body: JSON.stringify({ monitor_id: state.selectedMonitorId, x: end.x, y: end.y, button: "left", clicks: 1, hold_ms: readMouseHoldMs() }),
       }).catch(() => {});
     }
   });
@@ -736,13 +742,13 @@
     api("/api/mouse/move", { method: "POST", body: JSON.stringify(readXY()) }).catch(() => {});
   });
   els.btnMouseLeft.addEventListener("click", () => {
-    api("/api/mouse/click", { method: "POST", body: JSON.stringify({ ...readXY(), button: "left", clicks: 1 }) }).catch(() => {});
+    api("/api/mouse/click", { method: "POST", body: JSON.stringify({ ...readXY(), button: "left", clicks: 1, hold_ms: readMouseHoldMs() }) }).catch(() => {});
   });
   els.btnMouseRight.addEventListener("click", () => {
-    api("/api/mouse/click", { method: "POST", body: JSON.stringify({ ...readXY(), button: "right", clicks: 1 }) }).catch(() => {});
+    api("/api/mouse/click", { method: "POST", body: JSON.stringify({ ...readXY(), button: "right", clicks: 1, hold_ms: readMouseHoldMs() }) }).catch(() => {});
   });
   els.btnMouseDouble.addEventListener("click", () => {
-    api("/api/mouse/click", { method: "POST", body: JSON.stringify({ ...readXY(), button: "left", clicks: 2 }) }).catch(() => {});
+    api("/api/mouse/click", { method: "POST", body: JSON.stringify({ ...readXY(), button: "left", clicks: 2, hold_ms: readMouseHoldMs() }) }).catch(() => {});
   });
 
   els.btnMouseDrag.addEventListener("click", () => {
@@ -794,7 +800,7 @@
     if (!keys.length) return;
     api("/api/keyboard/hotkey", {
       method: "POST",
-      body: JSON.stringify({ keys }),
+      body: JSON.stringify({ keys, hold_ms: readKeyHoldMs() }),
     }).catch(() => {});
   }
 

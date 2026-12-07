@@ -57,7 +57,7 @@ Double-click **`start.bat`** or run in PowerShell:
 ```powershell
 .\start.ps1
 ```
-The script automatically creates a local `.venv`, installs dependencies, and starts the server on `http://127.0.0.1:8765`.
+The script automatically creates a local `.venv`, installs dependencies, selects the next free localhost port if `8765` is busy, and starts the server on `http://127.0.0.1:8765`.
 
 > Optional flags: `.\start.ps1 -Port 8765` or `.\start.ps1 -StartActive` (starts armed instead of Safe Mode).
 
@@ -120,11 +120,11 @@ Authenticate API calls using the session cookie or the `X-Session-Token: <token>
 | `GET` | `/api/stream` | Live MJPEG video stream (`monitor_id`, `fps`, `quality`) |
 | `GET` | `/api/status` | Server status, Kill Switch state, and current OS cursor position |
 | `POST` | `/api/mouse/move` | Move cursor to monitor-local physical pixels `(x, y)` |
-| `POST` | `/api/mouse/click` | Click (`left` / `right` / `middle`, `clicks=1..3`) at `(x, y)` |
-| `POST` | `/api/mouse/drag` | Smooth drag-and-drop from `(start_x, start_y)` to `(end_x, end_y)` |
+| `POST` | `/api/mouse/click` | Click or press-and-hold (`left` / `right` / `middle`, `clicks=1..3`, `hold_ms=0..10000`) at `(x, y)` |
+| `POST` | `/api/mouse/drag` | Smooth drag-and-drop from `(start_x, start_y)` to `(end_x, end_y)` (`duration_ms`) |
 | `POST` | `/api/mouse/scroll` | Vertical/horizontal scroll (`delta_y`, `delta_x`, optional `(x, y)`) |
 | `POST` | `/api/keyboard/type` | Type arbitrary Unicode text (`AZERTY`/`QWERTY`/accents safe, optional `press_enter`) |
-| `POST` | `/api/keyboard/hotkey` | Send special keys or shortcuts (e.g. `["ctrl", "c"]`, `["alt", "tab"]`) |
+| `POST` | `/api/keyboard/hotkey` | Send/hold special keys or shortcuts (e.g. `["ctrl", "c"]`, `["w"]`, `hold_ms=0..10000`) |
 | `POST` | `/api/safety/pause` | Engage Kill Switch immediately (blocks all input with `HTTP 423 Locked`) |
 | `POST` | `/api/safety/resume` | Disengage Kill Switch and arm control |
 | `POST` | `/api/safety/config` | Toggle human mouse-takeover and corner `(0, 0)` failsafes |

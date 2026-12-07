@@ -171,7 +171,7 @@
           <span class="card-hint">Monitor pixels</span>
         </div>
 
-        <div class="coord-inputs">
+        <div class="coord-inputs-3">
           <div class="field">
             <label for="mouse-x" class="field-label">X</label>
             <input id="mouse-x" data-testid="mouse-x" type="number" min="0" value="0" class="input input-num" />
@@ -179,6 +179,10 @@
           <div class="field">
             <label for="mouse-y" class="field-label">Y</label>
             <input id="mouse-y" data-testid="mouse-y" type="number" min="0" value="0" class="input input-num" />
+          </div>
+          <div class="field">
+            <label for="mouse-hold-ms" class="field-label">Hold (ms)</label>
+            <input id="mouse-hold-ms" data-testid="mouse-hold-ms" type="number" min="0" max="10000" step="50" value="15" class="input input-num" title="Button hold duration in milliseconds (0-10000)" />
           </div>
         </div>
 
@@ -263,14 +267,20 @@
 
         <div class="section-divider"></div>
 
-        <label for="hotkey-input" class="field-label">Send Hotkey Combination</label>
+        <div class="key-header-row">
+          <label for="hotkey-input" class="field-label">Send Key / Hotkey</label>
+          <div class="hold-inline">
+            <label for="key-hold-ms" class="field-label">Hold (ms)</label>
+            <input id="key-hold-ms" data-testid="key-hold-ms" type="number" min="0" max="10000" step="50" value="20" class="input input-hold" title="Key hold duration in milliseconds (0-10000)" />
+          </div>
+        </div>
         <div class="inline-form">
           <input
             id="hotkey-input"
             data-testid="hotkey-input"
             type="text"
             class="input"
-            placeholder="e.g. ctrl+shift+s, alt+tab"
+            placeholder="e.g. w, space, ctrl+shift+s, alt+tab"
           />
           <button id="btn-send-hotkey" type="button" class="btn btn-secondary btn-sm">Send</button>
         </div>

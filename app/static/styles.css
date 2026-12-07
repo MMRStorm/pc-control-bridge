@@ -292,6 +292,7 @@ body {
 .stage-media {
   position: relative;
   display: inline-flex;
+  align-items: flex-start;
   max-width: 100%;
   max-height: 100%;
   border: 1px solid var(--border);
@@ -308,6 +309,7 @@ body {
   max-height: calc(100vh - 175px);
   width: auto;
   height: auto;
+  object-fit: contain;
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -419,6 +421,32 @@ body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+.coord-inputs-3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 90px;
+  gap: 7px;
+}
+
+.key-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hold-inline {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.input-hold {
+  width: 74px;
+  font-family: var(--font-mono);
+  padding: 3px 6px;
+  font-size: 12px;
 }
 
 .coord-inputs-4 {
@@ -878,5 +906,10 @@ body {
   .viewport-panel {
     border-right: none;
     border-bottom: 1px solid var(--border);
+  }
+  #screen-stream {
+    width: 100%;
+    height: auto;
+    max-height: none;
   }
 }

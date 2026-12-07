@@ -76,6 +76,20 @@ def test_human_takeover_mouse_jump_triggers_pause() -> None:
     assert "Human takeover" in safety.get_status().pause_reason
 
 
+def test_secure_desktop_uac_cursor_none_triggers_auto_pause() -> None:
+    safety = SafetyController(
+        start_paused=False,
+        corner_failsafe_enabled=True,
+        failsafe_enabled=True,
+        enable_background_watchers=False,
+        cursor_provider=lambda: None,
+    )
+    assert safety.check_failsafe_once() is True
+    status = safety.get_status()
+    assert status.paused is True
+    assert "Secure Desktop / UAC" in status.pause_reason
+
+
 def test_log_ring_buffer_respects_max_entries() -> None:
     safety = SafetyController(start_paused=False, max_log_entries=5, enable_background_watchers=False)
     for i in range(12):

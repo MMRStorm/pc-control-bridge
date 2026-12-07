@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any, Callable, Literal
 
-from app.capture import get_cursor_position
+from app.capture import get_cursor_position_checked
 from app.input_win32 import InputAbortedError
 from app.models import ActionLogEntry, SafetyStatus
 
@@ -59,7 +59,7 @@ class SafetyController:
         corner_failsafe_enabled: bool = True,
         max_log_entries: int = 200,
         enable_background_watchers: bool = True,
-        cursor_provider: Callable[[], tuple[int, int]] = get_cursor_position,
+        cursor_provider: Callable[[], tuple[int, int] | None] = get_cursor_position_checked,
     ) -> None:
         self._state_lock = threading.RLock()
         self.input_lock = threading.Lock()
@@ -157,8 +157,12 @@ class SafetyController:
             self._last_injected_pos = None
             self._last_injected_at = 0.0
             # Avoid immediate corner trigger if cursor happens to sit at (0, 0) on resume
-            cx, cy = self._cursor_provider()
-            self._in_corner_latch = (0 <= cx <= 2 and 0 <= cy <= 2)
+            pos = self._cursor_provider()
+            if pos is not None:
+                cx, cy = pos
+                self._in_corner_latch = (0 <= cx <= 2 and 0 <= cy <= 2)
+            else:
+                self._in_corner_latch = False
             status = self.get_status()
 
         self.record_log(category="safety", action="control_resumed", details="Control armed and active", status="ok")
@@ -213,7 +217,11 @@ class SafetyController:
             corner_on = self._corner_failsafe_enabled
 
         if corner_on or (failsafe_on and expected_pos is not None):
-            cx, cy = self._cursor_provider()
+            pos = self._cursor_provider()
+            if pos is None:
+                self.pause("Secure Desktop / UAC prompt detected — auto-paused")
+                raise InputAbortedError("Secure Desktop / UAC prompt detected")
+            cx, cy = pos
             if corner_on and (0 <= cx <= 2 and 0 <= cy <= 2):
                 self.pause("Corner failsafe triggered (top-left 0,0)")
                 raise InputAbortedError("Corner failsafe triggered")
@@ -244,7 +252,14 @@ class SafetyController:
             last_pos = self._last_injected_pos
             last_at = self._last_injected_at
 
-        cx, cy = self._cursor_provider()
+        pos = self._cursor_provider()
+        if pos is None:
+            if corner_on or failsafe_on:
+                self.pause("Secure Desktop / UAC prompt detected — auto-paused")
+                return True
+            return False
+
+        cx, cy = pos
 
         if corner_on:
             in_corner = 0 <= cx <= 2 and 0 <= cy <= 2

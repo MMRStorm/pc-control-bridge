@@ -67,9 +67,9 @@ class FakeInputController:
         self.cursor = (abs_x, abs_y)
         self.calls.append(("move", (abs_x, abs_y), {}))
 
-    def click(self, abs_x: int, abs_y: int, button: str = "left", clicks: int = 1) -> None:
+    def click(self, abs_x: int, abs_y: int, button: str = "left", clicks: int = 1, hold_ms: int = 15, abort_check=None) -> None:
         self.cursor = (abs_x, abs_y)
-        self.calls.append(("click", (abs_x, abs_y), {"button": button, "clicks": clicks}))
+        self.calls.append(("click", (abs_x, abs_y), {"button": button, "clicks": clicks, "hold_ms": hold_ms}))
 
     def drag(self, start_x: int, start_y: int, end_x: int, end_y: int, button: str = "left", duration_ms: int = 250, abort_check=None) -> None:
         self.cursor = (start_x, start_y)
@@ -88,8 +88,8 @@ class FakeInputController:
             abort_check()
         self.calls.append(("type_text", (text,), {"interval_ms": interval_ms, "press_enter": press_enter}))
 
-    def hotkey(self, keys: list[str]) -> None:
-        self.calls.append(("hotkey", (keys,), {}))
+    def hotkey(self, keys: list[str], hold_ms: int = 20, abort_check=None) -> None:
+        self.calls.append(("hotkey", (keys,), {"hold_ms": hold_ms}))
 
 
 @pytest.fixture()
@@ -164,7 +164,7 @@ def test_kill_switch_blocks_until_resumed_then_executes(test_env) -> None:
         headers=headers,
     )
     assert r_click.status_code == 200
-    assert fake_in.calls[-1] == ("click", (2660, 200), {"button": "right", "clicks": 1})
+    assert fake_in.calls[-1] == ("click", (2660, 200), {"button": "right", "clicks": 1, "hold_ms": 15})
 
     # Out-of-bounds on Monitor 2 (1920x1080) -> 422
     r_oob = client.post("/api/mouse/move", json={"monitor_id": 2, "x": 1920, "y": 100}, headers=headers)
@@ -190,10 +190,10 @@ def test_kill_switch_blocks_until_resumed_then_executes(test_env) -> None:
 
     assert client.post(
         "/api/keyboard/hotkey",
-        json={"keys": ["ctrl", "z"]},
+        json={"keys": ["ctrl", "z"], "hold_ms": 250},
         headers=headers,
     ).status_code == 200
-    assert fake_in.calls[-1] == ("hotkey", (["ctrl", "z"],), {})
+    assert fake_in.calls[-1] == ("hotkey", (["ctrl", "z"],), {"hold_ms": 250})
 
     # Screenshot endpoint returns headers with native monitor resolution
     r_shot = client.get("/api/screenshot?monitor_id=2&format=jpeg", headers=headers)

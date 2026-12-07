@@ -43,6 +43,7 @@ class MouseClickRequest(BaseModel):
     y: int = Field(..., ge=0, description="Monitor-local Y coordinate in physical pixels")
     button: Literal["left", "right", "middle"] = Field("left", description="Mouse button to click")
     clicks: int = Field(1, ge=1, le=3, description="Number of clicks (1=single, 2=double)")
+    hold_ms: int = Field(15, ge=0, le=10000, description="Duration to hold the mouse button down in milliseconds (0-10000)")
 
 
 class MouseDragRequest(BaseModel):
@@ -88,6 +89,12 @@ class KeyboardHotkeyRequest(BaseModel):
         min_length=1,
         max_length=6,
         description="Key sequence to press simultaneously, e.g. ['ctrl', 'c'] or ['alt', 'tab']",
+    )
+    hold_ms: int = Field(
+        20,
+        ge=0,
+        le=10000,
+        description="Duration to hold the key combination down in milliseconds (0-10000)",
     )
 
 
