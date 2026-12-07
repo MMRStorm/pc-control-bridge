@@ -74,6 +74,27 @@ Open the printed `Open UI` URL in your browser (or Antigravity's browser). The t
 
 ---
 
+## Native Antigravity Plugin (MCP Server + Side-Pane App)
+
+Want **zero browser overhead** and direct native control inside **Google Antigravity**? PC Control Bridge ships as a full **Antigravity Plugin** with:
+
+- **Native MCP Tools** (`list_monitors`, `take_screenshot`, `mouse_move/click/drag/scroll`, `keyboard_type`, `keyboard_hotkey`, `safety_status`, `safety_pause`) — the AI model receives gridded screenshots as native `ImageContent` and executes actions in milliseconds without spawning Chrome.
+- **Interactive Side-Pane MCP App** (open from the side-pane **`+`** menu or left sidebar): live monitor preview, coordinate grid, Virtual Display badge, manual controls, live action log, and your prominent **Kill Switch** button.
+- **Human-Only Unlock (`visibility: ["app"]`)**: `app_resume_control` is hidden from the AI model — **only you** clicking inside the Antigravity side pane can arm control, while the agent can always pause itself (`safety_pause`).
+
+### 1-Click Plugin Install
+```powershell
+.\install-plugin.ps1
+```
+*(No Node.js required — a pre-built single-file `antigravity-plugin/ui/dist/app.html` bundle is included. Pass `-RebuildUI` if you modify the TypeScript UI.)*
+
+To remove it later:
+```powershell
+.\uninstall-plugin.ps1
+```
+
+---
+
 ## Optional: Built-in Virtual Display Driver (VDD) Support
 
 Don't have a 2nd physical monitor? You can optionally pair **PC Control Bridge** with an open-source Windows **Virtual Display Driver** ([VirtualDrivers / MTT VDD](https://github.com/VirtualDrivers/Virtual-Display-Driver), **IddSampleDriver**, **Parsec VDD**, or **Sunshine/Apollo SudoVDA**) so the AI agent works on a dedicated virtual screen without any mirror feedback loop.
@@ -161,10 +182,11 @@ PC Control Bridge grants full local mouse and keyboard control on your Windows s
 
 ## Guide rapide (Français)
 
-1. **Cloner et lancer** : double-cliquez sur `start.bat` (ou exécutez `.\start.ps1` dans PowerShell). Le script crée `.venv`, installe les dépendances et démarre le serveur uniquement sur `127.0.0.1:8765`.
-2. **Ouvrir l'interface** : copiez l'URL affichée dans la console (`http://127.0.0.1:8765/?token=...`) dans le navigateur intégré d'Antigravity.
-3. **Écran virtuel optionnel (Virtual Display Driver)** : si vous n'avez pas de 2ᵉ écran physique, double-cliquez sur `setup-vdd.bat` (ou lancez `.\scripts\vdd.ps1 install` puis `.\start.ps1 -WithVirtualDisplay`). L'écran virtuel est détecté et pré-sélectionné automatiquement dans l'interface pour éviter l'effet miroir.
-4. **Sécurité & Kill Switch** : le pont démarre en mode **PAUSED** (aucune action possible tant que vous ne cliquez pas sur *Resume*). À tout moment, cliquez sur **`STOP / PAUSE CONTROL`**, appuyez sur **`Ctrl+Alt+F12`** ou la touche **`Pause`**, ou déplacez votre souris dans le coin haut-gauche `(0, 0)` pour couper immédiatement le contrôle.
+1. **Cloner et lancer** :
+   - **Application web locale** : double-cliquez sur `start.bat` (ou `.\start.ps1`), puis ouvrez l'URL `http://127.0.0.1:8765/?token=...` affichée dans la console.
+   - **Plugin natif Antigravity (MCP + panneau latéral)** : exécutez `.\install-plugin.ps1` pour installer le plugin dans `%USERPROFILE%\.gemini\config\plugins\pc-control-bridge\`, puis ouvrez l'onglet **PC Control Bridge** depuis le menu **`+`** du panneau latéral d'Antigravity.
+2. **Écran virtuel optionnel (Virtual Display Driver)** : si vous n'avez pas de 2ᵉ écran physique, double-cliquez sur `setup-vdd.bat` (ou lancez `.\scripts\vdd.ps1 install` puis `.\start.ps1 -WithVirtualDisplay`). L'écran virtuel est détecté et pré-sélectionné automatiquement dans l'interface pour éviter l'effet miroir.
+3. **Sécurité & Kill Switch** : le pont démarre en mode **PAUSED** (en mode plugin, le bouton *Resume* est même invisible au modèle IA via `visibility: ["app"]`). À tout moment, cliquez sur **`STOP / PAUSE CONTROL`**, appuyez sur **`Ctrl+Alt+F12`** ou la touche **`Pause`**, ou déplacez votre souris dans le coin haut-gauche `(0, 0)` pour couper immédiatement le contrôle.
 
 ---
 

@@ -29,3 +29,7 @@ screenshots/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Node.js build dependencies (dist/app.html is intentionally committed)
+node_modules/
+package-lock.json

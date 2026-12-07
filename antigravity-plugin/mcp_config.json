@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "pc_control_bridge": {
+      "command": "${PLUGIN_ROOT}/.venv/Scripts/python.exe",
+      "args": [
+        "${PLUGIN_ROOT}/server/mcp_server.py"
+      ],
+      "env": {
+        "PYTHONPATH": "${PLUGIN_ROOT}",
+        "PCB_START_PAUSED": "true"
+      }
+    }
+  }
+}

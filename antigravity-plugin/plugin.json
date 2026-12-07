@@ -1,0 +1,13 @@
+{
+  "name": "pc-control-bridge",
+  "displayName": "PC Control Bridge",
+  "version": "0.2.0",
+  "description": "Local Windows screen streaming and safe mouse/keyboard control directly inside Antigravity (multi-monitor, DPI-aware, Unicode/AZERTY, and optional Virtual Display Driver support).",
+  "logo": "assets/logo.svg",
+  "repository": "https://github.com/MMRStorm/pc-control-bridge",
+  "suggestedPrompts": [
+    "Open the PC Control Bridge panel and list all connected physical and virtual monitors.",
+    "Take a gridded screenshot of my secondary virtual display and describe what is currently on screen.",
+    "Open the PC Control Bridge panel so I can arm control, then help me interact with the app on my target monitor."
+  ]
+}

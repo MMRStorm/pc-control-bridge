@@ -1,0 +1,548 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from "@modelcontextprotocol/ext-apps";
+
+interface MonitorInfo {
+  id: number;
+  name: string;
+  is_primary: boolean;
+  is_virtual: boolean;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  dpi: number;
+  scale_percent: number;
+}
+
+interface SafetyStatus {
+  paused: boolean;
+  pause_reason: string;
+  failsafe_enabled: boolean;
+  corner_failsafe_enabled: boolean;
+  hotkeys_registered: string[];
+}
+
+interface LogEntry {
+  id: number;
+  timestamp: string;
+  category: string;
+  action: string;
+  details: string;
+  status: string;
+}
+
+interface PanelSnapshot {
+  selected_monitor_id?: number;
+  monitors?: MonitorInfo[];
+  vdd?: {
+    installed: boolean;
+    enabled: boolean;
+    active_virtual_monitor_ids: number[];
+  };
+  safety?: SafetyStatus;
+  cursor?: { x: number; y: number };
+  logs?: LogEntry[];
+  frame_jpeg_b64?: string;
+}
+
+const app = new App({ name: "PC Control Bridge", version: "0.2.0" }, {});
+
+const state = {
+  monitors: [] as MonitorInfo[],
+  selectedMonitorId: 1,
+  safety: {
+    paused: true,
+    pause_reason: "Safe Mode",
+    failsafe_enabled: true,
+    corner_failsafe_enabled: true,
+    hotkeys_registered: [] as string[],
+  },
+  cursor: null as { x: number; y: number } | null,
+  hover: null as { x: number; y: number } | null,
+  showGrid: true,
+  showCoords: true,
+  clickMode: "left" as "left" | "right" | "double" | "move",
+  fps: 2,
+  polling: false,
+  timer: null as ReturnType<typeof setTimeout> | null,
+};
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const els = {
+  liveDot: $<HTMLSpanElement>("live-dot"),
+  vddPill: $<HTMLSpanElement>("vdd-pill"),
+  ksBtn: $<HTMLButtonElement>("kill-switch-btn"),
+  ksTitle: $<HTMLElement>("ks-title"),
+  ksSub: $<HTMLElement>("ks-sub"),
+  monitorSelect: $<HTMLSelectElement>("monitor-select"),
+  fpsSelect: $<HTMLSelectElement>("fps-select"),
+  toggleGrid: $<HTMLInputElement>("toggle-grid"),
+  toggleCoords: $<HTMLInputElement>("toggle-coords"),
+  refreshBtn: $<HTMLButtonElement>("refresh-btn"),
+  pausedBanner: $<HTMLDivElement>("paused-banner"),
+  pausedReason: $<HTMLSpanElement>("paused-reason"),
+  stageMedia: $<HTMLDivElement>("stage-media"),
+  previewImg: $<HTMLImageElement>("preview-img"),
+  canvas: $<HTMLCanvasElement>("overlay-canvas"),
+  hoverXY: $<HTMLElement>("hover-xy"),
+  monMeta: $<HTMLElement>("mon-meta"),
+  osCursor: $<HTMLElement>("os-cursor"),
+  inX: $<HTMLInputElement>("in-x"),
+  inY: $<HTMLInputElement>("in-y"),
+  inMouseHold: $<HTMLInputElement>("in-mouse-hold"),
+  btnMove: $<HTMLButtonElement>("btn-move"),
+  btnLeft: $<HTMLButtonElement>("btn-left"),
+  btnRight: $<HTMLButtonElement>("btn-right"),
+  btnDouble: $<HTMLButtonElement>("btn-double"),
+  inText: $<HTMLInputElement>("in-text"),
+  btnType: $<HTMLButtonElement>("btn-type"),
+  btnTypeEnter: $<HTMLButtonElement>("btn-type-enter"),
+  inHotkey: $<HTMLInputElement>("in-hotkey"),
+  inKeyHold: $<HTMLInputElement>("in-key-hold"),
+  btnHotkey: $<HTMLButtonElement>("btn-hotkey"),
+  toggleFailsafe: $<HTMLInputElement>("toggle-failsafe"),
+  toggleCorner: $<HTMLInputElement>("toggle-corner"),
+  hotkeysInfo: $<HTMLDivElement>("hotkeys-info"),
+  logList: $<HTMLDivElement>("log-list"),
+  clearLogsBtn: $<HTMLButtonElement>("clear-logs-btn"),
+  toast: $<HTMLDivElement>("toast"),
+};
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+function showToast(msg: string, isError = false): void {
+  els.toast.textContent = msg;
+  els.toast.classList.toggle("error", isError);
+  els.toast.classList.remove("hidden");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => els.toast.classList.add("hidden"), 2500);
+}
+
+function getSelectedMonitor(): MonitorInfo | null {
+  return state.monitors.find((m) => m.id === state.selectedMonitorId) || state.monitors[0] || null;
+}
+
+function renderSafety(safety: SafetyStatus): void {
+  state.safety = safety;
+  const paused = Boolean(safety.paused);
+  els.ksBtn.classList.toggle("is-paused", paused);
+  els.ksBtn.classList.toggle("is-active", !paused);
+  els.ksBtn.setAttribute("aria-pressed", String(paused));
+
+  if (paused) {
+    els.ksTitle.textContent = "PAUSED — CLICK TO ARM";
+    els.ksSub.textContent = safety.pause_reason || "Safe Mode (human-only unlock)";
+    els.pausedBanner.classList.remove("hidden");
+    els.pausedReason.textContent = `Control PAUSED — ${safety.pause_reason || "click above to arm."}`;
+  } else {
+    els.ksTitle.textContent = "STOP / PAUSE CONTROL";
+    const hk = safety.hotkeys_registered?.length ? safety.hotkeys_registered.join(" / ") : "Ctrl+Alt+F12 / Pause";
+    els.ksSub.textContent = `ACTIVE · Emergency stop: ${hk}`;
+    els.pausedBanner.classList.add("hidden");
+  }
+
+  els.toggleFailsafe.checked = Boolean(safety.failsafe_enabled);
+  els.toggleCorner.checked = Boolean(safety.corner_failsafe_enabled);
+  if (safety.hotkeys_registered?.length) {
+    els.hotkeysInfo.textContent = `Global emergency stop: ${safety.hotkeys_registered.join(" · ")}`;
+  }
+}
+
+function renderMonitors(monitors: MonitorInfo[], selectedId?: number): void {
+  const prevKey = state.monitors.map((m) => `${m.id}:${m.name}:${m.width}x${m.height}`).join("|");
+  const nextKey = monitors.map((m) => `${m.id}:${m.name}:${m.width}x${m.height}`).join("|");
+  state.monitors = monitors;
+
+  if (selectedId && monitors.some((m) => m.id === selectedId)) {
+    state.selectedMonitorId = selectedId;
+  }
+
+  if (prevKey !== nextKey) {
+    els.monitorSelect.replaceChildren();
+    for (const m of monitors) {
+      const opt = document.createElement("option");
+      opt.value = String(m.id);
+      const tag = m.is_virtual ? " [Virtual]" : "";
+      opt.textContent = `${m.name}${tag} (${m.width}×${m.height} · ${m.scale_percent}%)`;
+      els.monitorSelect.appendChild(opt);
+    }
+  }
+  els.monitorSelect.value = String(state.selectedMonitorId);
+  const mon = getSelectedMonitor();
+  els.monMeta.textContent = mon ? `#${mon.id} ${mon.width}×${mon.height} (${mon.scale_percent}%)` : "—";
+}
+
+function renderVdd(vdd: PanelSnapshot["vdd"]): void {
+  if (!vdd) return;
+  els.vddPill.className = "pill";
+  if (vdd.active_virtual_monitor_ids?.length) {
+    els.vddPill.classList.add("pill-ok");
+    els.vddPill.textContent = `VDD #${vdd.active_virtual_monitor_ids[0]}`;
+  } else if (vdd.installed) {
+    els.vddPill.classList.add("pill-warn");
+    els.vddPill.textContent = vdd.enabled ? "VDD Ready" : "VDD Disabled";
+  } else {
+    els.vddPill.classList.add("pill-muted");
+    els.vddPill.textContent = "VDD Optional";
+  }
+}
+
+function renderLogs(logs: LogEntry[]): void {
+  els.logList.replaceChildren();
+  for (const entry of logs) {
+    const row = document.createElement("div");
+    row.className = `log-item cat-${entry.category} status-${entry.status}`;
+
+    const t = document.createElement("span");
+    t.className = "log-time";
+    t.textContent = entry.timestamp;
+
+    const c = document.createElement("span");
+    c.className = "log-cat";
+    c.textContent = entry.category;
+
+    const d = document.createElement("span");
+    d.className = "log-details";
+    d.textContent = entry.details;
+
+    row.append(t, c, d);
+    els.logList.appendChild(row);
+  }
+  els.logList.scrollTop = els.logList.scrollHeight;
+}
+
+function applySnapshot(snap: PanelSnapshot): void {
+  if (!snap) return;
+  if (snap.monitors) renderMonitors(snap.monitors, snap.selected_monitor_id);
+  if (snap.vdd) renderVdd(snap.vdd);
+  if (snap.safety) renderSafety(snap.safety);
+  if (snap.cursor) {
+    state.cursor = snap.cursor;
+    els.osCursor.textContent = `(${snap.cursor.x}, ${snap.cursor.y})`;
+  }
+  if (snap.logs) renderLogs(snap.logs);
+  if (snap.frame_jpeg_b64) {
+    els.previewImg.src = `data:image/jpeg;base64,${snap.frame_jpeg_b64}`;
+  }
+  els.liveDot.classList.add("ok");
+  drawOverlay();
+}
+
+function syncCanvas(): void {
+  const rect = els.previewImg.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
+  if (els.canvas.width !== w || els.canvas.height !== h) {
+    els.canvas.width = w;
+    els.canvas.height = h;
+  }
+  drawOverlay();
+}
+
+function drawOverlay(): void {
+  const ctx = els.canvas.getContext("2d");
+  if (!ctx) return;
+  const w = els.canvas.width;
+  const h = els.canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const mon = getSelectedMonitor();
+  if (!mon || w <= 1 || h <= 1) return;
+
+  const sx = w / mon.width;
+  const sy = h / mon.height;
+
+  if (state.showGrid) {
+    const step = mon.width >= 2400 ? 300 : 200;
+    ctx.save();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.42)";
+    ctx.lineWidth = 1;
+    ctx.font = "10px ui-monospace, Consolas, monospace";
+    for (let x = step; x < mon.width; x += step) {
+      const px = Math.round(x * sx) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, h);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.8)";
+      ctx.fillRect(px + 2, 2, 32, 13);
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(String(x), px + 4, 12);
+    }
+    for (let y = step; y < mon.height; y += step) {
+      const py = Math.round(y * sy) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, py);
+      ctx.lineTo(w, py);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.8)";
+      ctx.fillRect(2, py + 2, 32, 13);
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(String(y), 4, py + 12);
+    }
+    ctx.restore();
+  }
+
+  if (state.cursor) {
+    const lx = state.cursor.x - mon.left;
+    const ly = state.cursor.y - mon.top;
+    if (lx >= 0 && lx < mon.width && ly >= 0 && ly < mon.height) {
+      ctx.save();
+      ctx.strokeStyle = "#10b981";
+      ctx.fillStyle = "rgba(16, 185, 129, 0.25)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(lx * sx, ly * sy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  if (state.showCoords && state.hover) {
+    const px = Math.round(state.hover.x * sx) + 0.5;
+    const py = Math.round(state.hover.y * sy) + 0.5;
+    ctx.save();
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.7)";
+    ctx.beginPath();
+    ctx.moveTo(px, 0);
+    ctx.lineTo(px, h);
+    ctx.moveTo(0, py);
+    ctx.lineTo(w, py);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function clientToMonitor(clientX: number, clientY: number): { x: number; y: number } | null {
+  const mon = getSelectedMonitor();
+  if (!mon) return null;
+  const rect = els.previewImg.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const rx = (clientX - rect.left) / rect.width;
+  const ry = (clientY - rect.top) / rect.height;
+  if (rx < 0 || rx > 1 || ry < 0 || ry > 1) return null;
+  return {
+    x: Math.min(mon.width - 1, Math.max(0, Math.floor(rx * mon.width))),
+    y: Math.min(mon.height - 1, Math.max(0, Math.floor(ry * mon.height))),
+  };
+}
+
+async function callTool(name: string, args: Record<string, unknown> = {}): Promise<PanelSnapshot | null> {
+  try {
+    const res = await app.callServerTool({ name, arguments: args });
+    if (res.isError) {
+      const text = res.content?.find((c) => c.type === "text") as { text?: string } | undefined;
+      showToast(text?.text || `Error running ${name}`, true);
+      return null;
+    }
+    return (res.structuredContent as PanelSnapshot) || null;
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : String(err), true);
+    return null;
+  }
+}
+
+async function fetchLiveFrame(): Promise<void> {
+  if (state.polling) return;
+  state.polling = true;
+  try {
+    const snap = await callTool("app_get_live_frame", {
+      monitor_id: state.selectedMonitorId,
+      quality: 65,
+      max_width: 960,
+    });
+    if (snap) applySnapshot(snap);
+  } finally {
+    state.polling = false;
+  }
+}
+
+function scheduleNextPoll(): void {
+  if (state.timer) clearTimeout(state.timer);
+  if (state.fps <= 0) return;
+  const delayMs = Math.max(160, Math.round(1000 / state.fps));
+  state.timer = setTimeout(async () => {
+    if (!document.hidden) {
+      await fetchLiveFrame();
+    }
+    scheduleNextPoll();
+  }, delayMs);
+}
+
+// ── Register MCP App Handlers BEFORE connect() ──────────────────────────────
+app.ontoolinput = ({ arguments: args }) => {
+  if (args && typeof args.monitor_id === "number") {
+    state.selectedMonitorId = args.monitor_id;
+  }
+};
+
+app.ontoolresult = (result) => {
+  if (result?.structuredContent) {
+    applySnapshot(result.structuredContent as PanelSnapshot);
+  }
+};
+
+app.onhostcontextchanged = (ctx) => {
+  if (ctx.theme) applyDocumentTheme(ctx.theme);
+  if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+};
+
+// ── UI Event Listeners ──────────────────────────────────────────────────────
+els.previewImg.addEventListener("load", syncCanvas);
+new ResizeObserver(syncCanvas).observe(els.previewImg);
+
+els.ksBtn.addEventListener("click", async () => {
+  if (state.safety.paused) {
+    const res = await callTool("app_resume_control");
+    if (res?.safety) {
+      renderSafety(res.safety);
+      showToast("Control ACTIVE — armed by user");
+    }
+  } else {
+    const res = await callTool("safety_pause", { reason: "Paused via Antigravity side pane" });
+    if (res?.safety) {
+      renderSafety(res.safety);
+      showToast("Control PAUSED");
+    }
+  }
+  await fetchLiveFrame();
+});
+
+els.monitorSelect.addEventListener("change", () => {
+  state.selectedMonitorId = Number(els.monitorSelect.value);
+  fetchLiveFrame();
+});
+
+els.fpsSelect.addEventListener("change", () => {
+  state.fps = Number(els.fpsSelect.value);
+  scheduleNextPoll();
+});
+
+els.toggleGrid.addEventListener("change", () => {
+  state.showGrid = els.toggleGrid.checked;
+  drawOverlay();
+});
+
+els.toggleCoords.addEventListener("change", () => {
+  state.showCoords = els.toggleCoords.checked;
+  drawOverlay();
+});
+
+els.refreshBtn.addEventListener("click", () => fetchLiveFrame());
+
+els.stageMedia.addEventListener("mousemove", (e) => {
+  const pos = clientToMonitor(e.clientX, e.clientY);
+  state.hover = pos;
+  els.hoverXY.textContent = pos ? `(${pos.x}, ${pos.y})` : "—";
+  drawOverlay();
+});
+
+els.stageMedia.addEventListener("mouseleave", () => {
+  state.hover = null;
+  els.hoverXY.textContent = "—";
+  drawOverlay();
+});
+
+els.stageMedia.addEventListener("click", async (e) => {
+  const pos = clientToMonitor(e.clientX, e.clientY);
+  if (!pos) return;
+  els.inX.value = String(pos.x);
+  els.inY.value = String(pos.y);
+  const holdMs = Math.min(10000, Math.max(0, parseInt(els.inMouseHold.value, 10) || 15));
+
+  if (state.clickMode === "move") {
+    await callTool("mouse_move", { monitor_id: state.selectedMonitorId, x: pos.x, y: pos.y });
+  } else if (state.clickMode === "right") {
+    await callTool("mouse_click", { monitor_id: state.selectedMonitorId, x: pos.x, y: pos.y, button: "right", clicks: 1, hold_ms: holdMs });
+  } else if (state.clickMode === "double") {
+    await callTool("mouse_click", { monitor_id: state.selectedMonitorId, x: pos.x, y: pos.y, button: "left", clicks: 2, hold_ms: holdMs });
+  } else {
+    await callTool("mouse_click", { monitor_id: state.selectedMonitorId, x: pos.x, y: pos.y, button: "left", clicks: 1, hold_ms: holdMs });
+  }
+  await fetchLiveFrame();
+});
+
+document.querySelectorAll<HTMLButtonElement>(".mode-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".mode-btn").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    state.clickMode = (b.dataset.mode as typeof state.clickMode) || "left";
+  });
+});
+
+const readMouse = () => ({
+  monitor_id: state.selectedMonitorId,
+  x: Math.max(0, parseInt(els.inX.value, 10) || 0),
+  y: Math.max(0, parseInt(els.inY.value, 10) || 0),
+  hold_ms: Math.min(10000, Math.max(0, parseInt(els.inMouseHold.value, 10) || 15)),
+});
+
+els.btnMove.addEventListener("click", async () => {
+  const { monitor_id, x, y } = readMouse();
+  await callTool("mouse_move", { monitor_id, x, y });
+  await fetchLiveFrame();
+});
+els.btnLeft.addEventListener("click", async () => {
+  await callTool("mouse_click", { ...readMouse(), button: "left", clicks: 1 });
+  await fetchLiveFrame();
+});
+els.btnRight.addEventListener("click", async () => {
+  await callTool("mouse_click", { ...readMouse(), button: "right", clicks: 1 });
+  await fetchLiveFrame();
+});
+els.btnDouble.addEventListener("click", async () => {
+  await callTool("mouse_click", { ...readMouse(), button: "left", clicks: 2 });
+  await fetchLiveFrame();
+});
+
+async function sendText(pressEnter: boolean): Promise<void> {
+  const text = els.inText.value;
+  if (!text) return;
+  await callTool("keyboard_type", { text, interval_ms: 8, press_enter: pressEnter });
+  await fetchLiveFrame();
+}
+
+els.btnType.addEventListener("click", () => sendText(false));
+els.btnTypeEnter.addEventListener("click", () => sendText(true));
+
+async function sendHk(combo: string): Promise<void> {
+  const keys = combo.split("+").map((k) => k.trim().toLowerCase()).filter(Boolean);
+  if (!keys.length) return;
+  const holdMs = Math.min(10000, Math.max(0, parseInt(els.inKeyHold.value, 10) || 20));
+  await callTool("keyboard_hotkey", { keys, hold_ms: holdMs });
+  await fetchLiveFrame();
+}
+
+els.btnHotkey.addEventListener("click", () => sendHk(els.inHotkey.value));
+document.querySelectorAll<HTMLButtonElement>("[data-hk]").forEach((btn) => {
+  btn.addEventListener("click", () => sendHk(btn.dataset.hk || ""));
+});
+
+els.toggleFailsafe.addEventListener("change", async () => {
+  const res = await callTool("app_update_safety_config", { failsafe_enabled: els.toggleFailsafe.checked });
+  if (res?.safety) renderSafety(res.safety);
+});
+
+els.toggleCorner.addEventListener("change", async () => {
+  const res = await callTool("app_update_safety_config", { corner_failsafe_enabled: els.toggleCorner.checked });
+  if (res?.safety) renderSafety(res.safety);
+});
+
+els.clearLogsBtn.addEventListener("click", async () => {
+  await callTool("app_clear_logs");
+  renderLogs([]);
+});
+
+// ── Connect & Bootstrap ─────────────────────────────────────────────────────
+(async () => {
+  await app.connect();
+  const ctx = app.getHostContext();
+  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  await fetchLiveFrame();
+  scheduleNextPoll();
+})();

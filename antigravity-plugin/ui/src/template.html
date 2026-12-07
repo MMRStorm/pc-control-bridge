@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PC Control Bridge</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div class="shell">
+    <!-- Top Header & Human-Only Kill Switch -->
+    <header class="header">
+      <div class="header-top">
+        <div class="brand">
+          <span id="live-dot" class="dot"></span>
+          <h1>PC Control Bridge</h1>
+          <span id="vdd-pill" class="pill pill-muted">VDD: …</span>
+        </div>
+        <button id="kill-switch-btn" type="button" class="ks-btn is-paused" aria-pressed="true">
+          <span class="ks-dot"></span>
+          <span class="ks-copy">
+            <strong id="ks-title">PAUSED — CLICK TO ARM</strong>
+            <small id="ks-sub">Human-only unlock · Ctrl+Alt+F12 / Pause</small>
+          </span>
+        </button>
+      </div>
+
+      <div class="controls-bar">
+        <select id="monitor-select" class="select flex-1" aria-label="Select monitor"></select>
+        <select id="fps-select" class="select select-sm" aria-label="Preview refresh FPS">
+          <option value="0">Manual</option>
+          <option value="1">1 FPS</option>
+          <option value="2" selected>2 FPS</option>
+          <option value="4">4 FPS</option>
+          <option value="6">6 FPS</option>
+        </select>
+        <label class="chip-toggle"><input id="toggle-grid" type="checkbox" checked /><span>Grid</span></label>
+        <label class="chip-toggle"><input id="toggle-coords" type="checkbox" checked /><span>Coords</span></label>
+        <button id="refresh-btn" type="button" class="btn btn-ghost btn-sm" title="Refresh frame and monitors">↻</button>
+      </div>
+    </header>
+
+    <!-- Live Preview Stage -->
+    <section class="preview-section">
+      <div id="paused-banner" class="paused-banner">
+        <span id="paused-reason">Safe Mode: Control PAUSED (only you can arm it here).</span>
+      </div>
+
+      <div class="stage">
+        <div id="stage-media" class="stage-media">
+          <img id="preview-img" alt="Live Windows monitor preview" draggable="false" />
+          <canvas id="overlay-canvas" aria-hidden="true"></canvas>
+        </div>
+      </div>
+
+      <div class="coords-strip">
+        <span>Hover: <code id="hover-xy">—</code></span>
+        <span>Monitor: <code id="mon-meta">—</code></span>
+        <span>OS Cursor: <code id="os-cursor">—</code></span>
+      </div>
+    </section>
+
+    <!-- Collapsible Manual Controls -->
+    <section class="panels">
+      <details class="card">
+        <summary>Direct Mouse &amp; Keyboard Controls</summary>
+        <div class="card-body">
+          <div class="mode-row">
+            <span class="label">Preview Click:</span>
+            <button type="button" class="mode-btn active" data-mode="left">Left</button>
+            <button type="button" class="mode-btn" data-mode="right">Right</button>
+            <button type="button" class="mode-btn" data-mode="double">Double</button>
+            <button type="button" class="mode-btn" data-mode="move">Move</button>
+          </div>
+
+          <div class="grid-3">
+            <label class="field"><span>X</span><input id="in-x" type="number" min="0" value="0" class="input" /></label>
+            <label class="field"><span>Y</span><input id="in-y" type="number" min="0" value="0" class="input" /></label>
+            <label class="field"><span>Hold (ms)</span><input id="in-mouse-hold" type="number" min="0" max="10000" step="50" value="15" class="input" /></label>
+          </div>
+          <div class="btn-row">
+            <button id="btn-move" type="button" class="btn btn-sec btn-sm">Move</button>
+            <button id="btn-left" type="button" class="btn btn-pri btn-sm">Left Click</button>
+            <button id="btn-right" type="button" class="btn btn-sec btn-sm">Right Click</button>
+            <button id="btn-double" type="button" class="btn btn-sec btn-sm">Double</button>
+          </div>
+
+          <div class="divider"></div>
+
+          <label class="field">
+            <span>Type Text (Unicode / AZERTY / QWERTY)</span>
+            <input id="in-text" type="text" class="input" placeholder="e.g. Bonjour café € @..." />
+          </label>
+          <div class="btn-row">
+            <button id="btn-type" type="button" class="btn btn-pri btn-sm">Type</button>
+            <button id="btn-type-enter" type="button" class="btn btn-sec btn-sm">Type + Enter</button>
+          </div>
+
+          <div class="grid-2-hold">
+            <input id="in-hotkey" type="text" class="input" placeholder="Key/Hotkey (e.g. w, ctrl+c, alt+tab)" />
+            <input id="in-key-hold" type="number" min="0" max="10000" step="50" value="20" class="input" title="Key hold (ms)" />
+            <button id="btn-hotkey" type="button" class="btn btn-sec btn-sm">Send</button>
+          </div>
+
+          <div class="quick-keys">
+            <button type="button" class="qkey" data-hk="enter">Enter</button>
+            <button type="button" class="qkey" data-hk="esc">Esc</button>
+            <button type="button" class="qkey" data-hk="tab">Tab</button>
+            <button type="button" class="qkey" data-hk="backspace">Bksp</button>
+            <button type="button" class="qkey" data-hk="win">Win</button>
+            <button type="button" class="qkey" data-hk="ctrl+c">Ctrl+C</button>
+            <button type="button" class="qkey" data-hk="ctrl+v">Ctrl+V</button>
+            <button type="button" class="qkey" data-hk="ctrl+z">Ctrl+Z</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="card">
+        <summary>Safety &amp; Failsafe Settings</summary>
+        <div class="card-body">
+          <label class="switch-row">
+            <span>Auto-pause on human mouse movement</span>
+            <input id="toggle-failsafe" type="checkbox" checked />
+          </label>
+          <label class="switch-row">
+            <span>Top-left corner (0,0) &amp; UAC emergency stop</span>
+            <input id="toggle-corner" type="checkbox" checked />
+          </label>
+          <div id="hotkeys-info" class="hint">Global emergency stop: Ctrl+Alt+F12 / Pause</div>
+        </div>
+      </details>
+
+      <!-- Live Action Log -->
+      <section class="card log-card">
+        <div class="log-header">
+          <strong>Live Action Log</strong>
+          <button id="clear-logs-btn" type="button" class="btn btn-ghost btn-xs">Clear</button>
+        </div>
+        <div id="log-list" class="log-list"></div>
+      </section>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script>/*__INLINE_JS__*/</script>
+</body>
+</html>
