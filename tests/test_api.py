@@ -110,7 +110,7 @@ def test_env():
         safety_controller=safety,
         enable_background_watchers=False,
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         yield client, token, fake_in
 
 
@@ -136,7 +136,8 @@ def test_cookie_auth_via_launch_url(test_env) -> None:
     client, token, _ = test_env
     resp = client.get(f"/?token={token}")
     assert resp.status_code == 200
-    assert "pcb_session" in resp.cookies
+    assert len(resp.history) == 1 and resp.history[0].status_code == 303
+    assert "pcb_session" in client.cookies
 
     # Subsequent calls authenticated via cookie automatically
     assert client.get("/api/auth/check").json()["authenticated"] is True

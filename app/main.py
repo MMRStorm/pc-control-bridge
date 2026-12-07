@@ -11,7 +11,8 @@ import secrets
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
@@ -40,14 +41,24 @@ from app.models import (
     VddStatusResponse,
 )
 from app.safety import ControlPausedError, SafetyController
+from app.security import (
+    ConcurrencyGuard,
+    LoginRateLimiter,
+    MUTATING_METHODS,
+    STRICT_UI_CSP,
+    SWAGGER_DOCS_CSP,
+    install_log_redaction,
+    is_valid_localhost_host,
+    is_valid_mutating_origin,
+)
 from app.vdd import get_vdd_status
 
 logger = logging.getLogger("pc_control_bridge")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
-def _extract_request_token(request: Request) -> str | None:
-    """Extract session token from HttpOnly cookie, header, Bearer auth, or query string."""
+def _extract_request_token(request: Request, *, allow_query: bool = True) -> str | None:
+    """Extract session token from HttpOnly cookie, header, Bearer auth, or (for GET only) query string."""
     cookie_name: str = request.app.state.settings.cookie_name
     cookie_token = request.cookies.get(cookie_name)
     if cookie_token:
@@ -61,9 +72,10 @@ def _extract_request_token(request: Request) -> str | None:
     if auth_header.lower().startswith("bearer "):
         return auth_header[7:].strip()
 
-    query_token = request.query_params.get("token")
-    if query_token:
-        return query_token.strip()
+    if allow_query and request.method.upper() == "GET":
+        query_token = request.query_params.get("token")
+        if query_token:
+            return query_token.strip()
 
     return None
 
@@ -77,7 +89,8 @@ def _is_token_valid(request: Request, token: str | None) -> bool:
 
 def require_auth(request: Request) -> None:
     """FastAPI dependency enforcing valid per-startup session authentication."""
-    token = _extract_request_token(request)
+    allow_query = request.method.upper() == "GET"
+    token = _extract_request_token(request, allow_query=allow_query)
     if not _is_token_valid(request, token):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -103,6 +116,8 @@ def create_app(
     input_controller: Win32InputController | None = None,
     safety_controller: SafetyController | None = None,
     enable_background_watchers: bool = True,
+    max_mjpeg_streams: int = 4,
+    max_sse_clients: int = 10,
 ) -> FastAPI:
     """Application factory supporting dependency injection for clean testing."""
     cfg = settings or load_settings()
@@ -115,15 +130,19 @@ def create_app(
         max_log_entries=cfg.max_log_entries,
         enable_background_watchers=enable_background_watchers,
     )
+    login_limiter = LoginRateLimiter(max_failures=8, window_seconds=60.0)
+    stream_guard = ConcurrencyGuard(max_slots=max_mjpeg_streams)
+    sse_guard = ConcurrencyGuard(max_slots=max_sse_clients)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        install_log_redaction()
         loop = asyncio.get_running_loop()
         safety.start(loop=loop)
         print("\n" + "=" * 72)
         print(f"  PC Control Bridge v{__version__}  (Localhost Only)")
         print(f"  Open UI:      {cfg.launch_url}")
-        print(f"  Swagger Docs: {cfg.base_url}/docs")
+        print(f"  Swagger Docs: {cfg.base_url}/docs  (requires active session)")
         print(f"  Session Token: {cfg.session_token}")
         print("  Emergency Kill Switch: Ctrl+Alt+F12  or  Pause key")
         print("=" * 72 + "\n", flush=True)
@@ -139,6 +158,9 @@ def create_app(
             "Localhost-only Windows screen streaming and safe mouse/keyboard control bridge "
             "designed for AI browser agents (e.g. Antigravity) and multi-monitor / Sunshine virtual displays."
         ),
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
         lifespan=lifespan,
     )
 
@@ -146,19 +168,57 @@ def create_app(
     app.state.capture = capture
     app.state.input = win_input
     app.state.safety = safety
+    app.state.login_limiter = login_limiter
+    app.state.stream_guard = stream_guard
+    app.state.sse_guard = sse_guard
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
+        # 1. Anti-DNS-rebinding: strictly require localhost / 127.0.0.1 Host header
+        if not is_valid_localhost_host(request.headers.get("host")):
+            return JSONResponse(
+                {"detail": "Forbidden Host header (DNS rebinding protection)."},
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        # 2. Anti-CSRF: validate Origin and Sec-Fetch-Site on all mutating methods
+        if request.method.upper() in MUTATING_METHODS:
+            if not is_valid_mutating_origin(
+                request.headers.get("origin"),
+                request.headers.get("sec-fetch-site"),
+            ):
+                return JSONResponse(
+                    {"detail": "Cross-origin mutating requests are forbidden."},
+                    status_code=status.HTTP_403_FORBIDDEN,
+                )
+
         response: Response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if request.url.path.startswith("/api/"):
+        if request.url.path == "/docs":
+            response.headers["Content-Security-Policy"] = SWAGGER_DOCS_CSP
+        else:
+            response.headers["Content-Security-Policy"] = STRICT_UI_CSP
+        if request.url.path.startswith("/api/") or request.url.path in ("/docs", "/openapi.json"):
             response.headers["Cache-Control"] = "no-store"
         return response
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    # ── Authenticated OpenAPI & Swagger Docs ────────────────────────────────
+
+    @app.get("/openapi.json", include_in_schema=False, dependencies=[Depends(require_auth)])
+    async def get_openapi_schema():
+        return JSONResponse(app.openapi())
+
+    @app.get("/docs", include_in_schema=False, dependencies=[Depends(require_auth)])
+    async def get_swagger_docs():
+        return get_swagger_ui_html(
+            openapi_url="/openapi.json",
+            title=f"{app.title} - Swagger UI",
+        )
 
     # ── Web UI & Authentication ─────────────────────────────────────────────
 
@@ -168,17 +228,39 @@ def create_app(
         if not index_path.exists():
             return HTMLResponse("<h1>PC Control Bridge UI not found</h1>", status_code=500)
 
+        # Exchange valid ?token= for HttpOnly SameSite=Strict cookie and immediately 303 redirect to /
+        if token and _is_token_valid(request, token):
+            redirect = RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
+            redirect.headers["Cache-Control"] = "no-store"
+            _set_session_cookie(redirect, cfg)
+            return redirect
+
         response = FileResponse(index_path, media_type="text/html; charset=utf-8")
         response.headers["Cache-Control"] = "no-store"
-        if token and _is_token_valid(request, token):
-            _set_session_cookie(response, cfg)
         return response
 
     @app.post("/api/auth/login", tags=["Auth"])
     async def auth_login(payload: LoginRequest, request: Request):
         """Validate the startup session token and issue an HttpOnly SameSite=Strict session cookie."""
+        allowed, retry_after = login_limiter.check_allowed()
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Too many failed login attempts. Try again in {retry_after}s.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
         if not _is_token_valid(request, payload.token.strip()):
+            login_limiter.record_failure()
+            safety.record_log(
+                category="safety",
+                action="auth_failed",
+                details="Rejected invalid session token on /api/auth/login",
+                status="blocked",
+            )
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid session token.")
+
+        login_limiter.reset()
         response = JSONResponse({"ok": True})
         _set_session_cookie(response, cfg)
         return response
@@ -268,13 +350,26 @@ def create_app(
         except RuntimeError as exc:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
+        if not stream_guard.acquire():
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Maximum concurrent MJPEG streams ({stream_guard.max_slots}) reached.",
+            )
+
+        async def _guarded_stream():
+            try:
+                async for chunk in capture.mjpeg_stream(
+                    monitor_id=monitor_id,
+                    fps=fps,
+                    quality=quality,
+                    max_width=max_width,
+                ):
+                    yield chunk
+            finally:
+                stream_guard.release()
+
         return StreamingResponse(
-            capture.mjpeg_stream(
-                monitor_id=monitor_id,
-                fps=fps,
-                quality=quality,
-                max_width=max_width,
-            ),
+            _guarded_stream(),
             media_type="multipart/x-mixed-replace; boundary=frame",
             headers={"Cache-Control": "no-store"},
         )
@@ -531,6 +626,11 @@ def create_app(
     @app.get("/api/events", tags=["Safety"], dependencies=[Depends(require_auth)])
     async def stream_events(request: Request):
         """Server-Sent Events stream delivering real-time Kill Switch updates and action log entries."""
+        if not sse_guard.acquire():
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Maximum concurrent SSE connections ({sse_guard.max_slots}) reached.",
+            )
         queue = safety.subscribe()
 
         async def _event_gen():
@@ -558,6 +658,7 @@ def create_app(
                 return
             finally:
                 safety.unsubscribe(queue)
+                sse_guard.release()
 
         return StreamingResponse(
             _event_gen(),

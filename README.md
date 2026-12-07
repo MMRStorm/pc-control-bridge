@@ -137,8 +137,9 @@ Authenticate API calls using the session cookie or the `X-Session-Token: <token>
 
 PC Control Bridge grants full local mouse and keyboard control on your Windows session. Treat it with care:
 
-- **Localhost only (`127.0.0.1`)**: The server refuses to bind to `0.0.0.0` or any LAN/public IP address. **Never expose this port through a reverse proxy, tunnel, or port-forward without strong external authentication and isolation.**
-- **Per-startup random token**: A fresh 256-bit token (`secrets.token_urlsafe(32)`) is generated in memory on every launch. No credentials are stored on disk or committed to Git.
+- **Localhost only (`127.0.0.1`) + Anti-DNS-Rebinding**: The server refuses to bind to `0.0.0.0` or any LAN/public IP address, and middleware rejects any non-localhost `Host` header (`HTTP 403`). **Never expose this port through a reverse proxy, tunnel, or port-forward without strong external authentication and isolation.**
+- **Per-startup random token + Anti-Brute-Force**: A fresh 256-bit token (`secrets.token_urlsafe(32)`) is generated in memory on every launch. Opening `/?token=...` immediately exchanges it for an `HttpOnly; SameSite=Strict` cookie and redirects (`303 See Other`) to `/`; query tokens are rejected on mutating (`POST`/`DELETE`) endpoints, redacted from Uvicorn access logs, and `/api/auth/login` enforces sliding-window rate limiting (`HTTP 429`) with audit logging.
+- **Authenticated Swagger & Strict Headers**: Even `/docs` and `/openapi.json` require a valid session cookie/token. All responses enforce `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, anti-CSRF `Origin`/`Sec-Fetch-Site` validation, and bounded MJPEG/SSE concurrency limits (`HTTP 429`).
 - **Safe Mode by default**: Control starts **PAUSED** (`HTTP 423 Locked` on all mouse/keyboard endpoints) until you explicitly click **Resume**.
 - **Instant Kill Switch (3 layers)**:
   1. Prominent **`STOP / PAUSE CONTROL`** button in the web UI.

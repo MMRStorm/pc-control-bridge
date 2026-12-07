@@ -97,7 +97,7 @@ def env():
         safety_controller=safety,
         enable_background_watchers=False,
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         yield client, token, cap, inp, safety
 
 

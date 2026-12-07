@@ -193,7 +193,7 @@
     const data = await api("/api/monitors");
     state.monitors = data.monitors || [];
 
-    els.monitorSelect.innerHTML = "";
+    els.monitorSelect.replaceChildren();
     for (const m of state.monitors) {
       const opt = document.createElement("option");
       opt.value = String(m.id);
@@ -581,15 +581,20 @@
   function appendLogItem(entry) {
     const row = document.createElement("div");
     row.className = `log-item cat-${entry.category} status-${entry.status}`;
-    row.innerHTML = `
-      <span class="log-time"></span>
-      <span class="log-cat"></span>
-      <span class="log-details"></span>
-    `;
-    row.querySelector(".log-time").textContent = entry.timestamp;
-    row.querySelector(".log-cat").textContent = entry.category;
-    row.querySelector(".log-details").textContent = entry.details;
 
+    const timeSpan = document.createElement("span");
+    timeSpan.className = "log-time";
+    timeSpan.textContent = entry.timestamp;
+
+    const catSpan = document.createElement("span");
+    catSpan.className = "log-cat";
+    catSpan.textContent = entry.category;
+
+    const detailsSpan = document.createElement("span");
+    detailsSpan.className = "log-details";
+    detailsSpan.textContent = entry.details;
+
+    row.append(timeSpan, catSpan, detailsSpan);
     els.actionLog.appendChild(row);
     while (els.actionLog.children.length > 200) {
       els.actionLog.removeChild(els.actionLog.firstChild);
@@ -617,7 +622,7 @@
         const msg = JSON.parse(ev.data);
         if (msg.type === "init") {
           renderSafety(msg.data.safety);
-          els.actionLog.innerHTML = "";
+          els.actionLog.replaceChildren();
           for (const entry of msg.data.logs || []) {
             appendLogItem(entry);
           }
@@ -626,7 +631,7 @@
         } else if (msg.type === "log") {
           appendLogItem(msg.data);
         } else if (msg.type === "logs_cleared") {
-          els.actionLog.innerHTML = "";
+          els.actionLog.replaceChildren();
         }
       } catch {
         // Ignore malformed heartbeat

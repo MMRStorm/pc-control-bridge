@@ -39,12 +39,16 @@ function Test-IsAdmin {
 }
 
 function Invoke-SelfElevated {
-    param([string]$RequestedAction)
+    param(
+        [ValidateSet("install", "enable", "disable", "toggle")]
+        [string]$RequestedAction
+    )
     Write-Host "[VDD] Administrator permission is required for '$RequestedAction'. Opening UAC prompt..." -ForegroundColor Yellow
+    $safeScript = $PSCommandPath.Replace('"', '\"')
     $argList = @(
         "-NoProfile",
         "-ExecutionPolicy", "Bypass",
-        "-File", "`"$PSCommandPath`"",
+        "-File", "`"$safeScript`"",
         "-Action", $RequestedAction,
         "-NoPause"
     )
