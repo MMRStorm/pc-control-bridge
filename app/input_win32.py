@@ -473,5 +473,8 @@ class Win32InputController:
             time.sleep(0.02)
         finally:
             for vk in reversed(pressed):
-                self._send_inputs([self._make_vk_event(vk, key_up=True)])
-                time.sleep(0.008)
+                try:
+                    self._send_inputs([self._make_vk_event(vk, key_up=True)])
+                    time.sleep(0.008)
+                except OSError:
+                    pass
