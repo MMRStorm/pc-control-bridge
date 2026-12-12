@@ -30,7 +30,9 @@ Use the `pc-control-bridge_pc_control_bridge` MCP server tools to inspect and sa
    - **Screenshots & Zoom Crops**: Call `take_screenshot(monitor_id=<id>, grid=True)` when full visual layout matters, or pass `region={"x": ..., "y": ..., "width": ..., "height": ...}` for a crisp zoomed crop.
    - **Wait for Change**: Call `wait_for_screen_change(monitor_id=<id>, timeout_s=6)` after launching an app or clicking a slow button instead of polling multiple screenshots.
 
-4. **Window Management, App Launching, Macros & Batches**
+4. **Window Management, Browser Workspace, App Launching, Macros & Batches**
+   - **Dedicated Browser Window**: When using a browser on the PC, always open a **new dedicated browser window** on the target/virtual monitor and work exclusively inside it using tabs (`Ctrl+T`) so the user's personal browser windows stay untouched.
+   - **Website Logins**: On sites requiring sign-in, use an already-existing account/session available in the browser when appropriate; otherwise (missing account, password/2FA, CAPTCHA, or sign-up), stop and ask the user.
    - Call `launch_app_on_monitor(target="...", monitor_id=<virtual_id>)` to launch an app or `https://`/`steam://` URI and automatically teleport + maximize its window onto the dedicated virtual monitor.
    - Call `list_windows` and `move_window_to_monitor(hwnd, monitor_id=<virtual_id>, maximize=True)` to move already-open apps onto the virtual screen cleanly.
    - Call `list_macros` / `run_macro(name="...")` to replay saved routines with **zero vision tokens**.
