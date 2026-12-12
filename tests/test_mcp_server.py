@@ -116,16 +116,28 @@ def test_mcp_tool_metadata_enforces_entrypoints_and_app_only_visibility() -> Non
     ep_types = {ep["type"] for ep in panel_meta["com.google.antigravity/ui"]["entrypoints"]}
     assert ep_types == {"aux_pane", "global"}
 
+    # Keep total MCP tool count compact (<= 32) so hosts never auto-disable overflow tools
+    assert len(tools) <= 32
+
     # Human-only tools MUST have visibility: ["app"] (hidden from AI model)
     for app_only_name in (
         "app_resume_control",
         "app_get_live_frame",
-        "app_update_safety_config",
-        "app_clear_logs",
-        "app_toggle_vdd",
-        "app_set_virtual_resolution",
+        "app_panel_action",
     ):
         assert tools[app_only_name]["_meta"]["ui"]["visibility"] == ["app"]
+
+    # app_panel_action exposes all consolidated human-only admin actions
+    panel_actions = set(tools["app_panel_action"]["inputSchema"]["properties"]["action"]["enum"])
+    assert {
+        "update_safety_config",
+        "move_window",
+        "clear_logs",
+        "export_logs",
+        "recorder",
+        "toggle_vdd",
+        "set_virtual_resolution",
+    }.issubset(panel_actions)
 
     # Model-facing safety_pause is NOT hidden from model
     assert tools["safety_pause"].get("_meta") is None

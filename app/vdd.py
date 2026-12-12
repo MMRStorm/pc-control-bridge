@@ -217,16 +217,36 @@ def set_virtual_monitor_resolution(monitor: MonitorInfo, width: int, height: int
         raise ValueError(f"Monitor #{monitor.id} has no Windows device name.")
 
     user32 = ctypes.windll.user32
-    dm = _DEVMODEW()
-    dm.dmSize = ctypes.sizeof(_DEVMODEW)
-    if not user32.EnumDisplaySettingsW(monitor.device_name, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)):
+    cur_dm = _DEVMODEW()
+    cur_dm.dmSize = ctypes.sizeof(_DEVMODEW)
+    if not user32.EnumDisplaySettingsW(monitor.device_name, ENUM_CURRENT_SETTINGS, ctypes.byref(cur_dm)):
         raise RuntimeError(f"Could not read current display mode for {monitor.device_name}.")
 
-    dm.dmPelsWidth = int(width)
-    dm.dmPelsHeight = int(height)
-    dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT
+    # Prefer an exact enumerated DEVMODEW matching width x height (highest refresh rate & 32bpp)
+    best_dm: _DEVMODEW | None = None
+    best_score = (-1, -1)
+    probe = _DEVMODEW()
+    probe.dmSize = ctypes.sizeof(_DEVMODEW)
+    idx = 0
+    while user32.EnumDisplaySettingsW(monitor.device_name, idx, ctypes.byref(probe)):
+        if int(probe.dmPelsWidth) == int(width) and int(probe.dmPelsHeight) == int(height):
+            score = (int(probe.dmBitsPerPel), int(probe.dmDisplayFrequency))
+            if score > best_score:
+                best_score = score
+                best_dm = _DEVMODEW()
+                ctypes.memmove(ctypes.byref(best_dm), ctypes.byref(probe), ctypes.sizeof(_DEVMODEW))
+        idx += 1
+        if idx > 512:
+            break
 
-    rc = int(user32.ChangeDisplaySettingsExW(monitor.device_name, ctypes.byref(dm), None, CDS_UPDATEREGISTRY, None))
+    target_dm = best_dm if best_dm is not None else cur_dm
+    target_dm.dmPelsWidth = int(width)
+    target_dm.dmPelsHeight = int(height)
+    target_dm.dmPositionX = cur_dm.dmPositionX
+    target_dm.dmPositionY = cur_dm.dmPositionY
+    target_dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | (0x00400000 if best_dm is not None else 0)
+
+    rc = int(user32.ChangeDisplaySettingsExW(monitor.device_name, ctypes.byref(target_dm), None, CDS_UPDATEREGISTRY, None))
     if rc != DISP_CHANGE_SUCCESSFUL:
         raise RuntimeError(
             f"Windows rejected resolution {width}x{height} on {monitor.device_name} (code={rc})."

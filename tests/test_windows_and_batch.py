@@ -239,11 +239,11 @@ def test_mcp_new_tools_batch_lock_and_app_only_window_mover() -> None:
         "move_window_to_monitor",
         "clipboard_get",
         "clipboard_set",
-        "app_move_window_to_monitor",
+        "app_panel_action",
     ):
         assert expected in tools
 
-    assert tools["app_move_window_to_monitor"]["_meta"]["ui"]["visibility"] == ["app"]
+    assert tools["app_panel_action"]["_meta"]["ui"]["visibility"] == ["app"]
 
     fake_cap = _DualMonitorCapture()
     fake_in = _RecordingInput()

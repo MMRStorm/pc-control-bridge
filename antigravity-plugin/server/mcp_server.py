@@ -538,12 +538,29 @@ def _build_tool_definitions() -> list[types.Tool]:
             _meta=APP_ONLY_META,
         ),
         types.Tool(
-            name="app_update_safety_config",
-            title="Update Safety, Monitor Lock, Privacy Shield, Overlay & Clipboard (UI Only)",
-            description="Toggle failsafes, Monitor Lock, Privacy Shield blocklist, click-through screen overlay, and opt-in clipboard from the side-pane UI.",
+            name="app_panel_action",
+            title="Side-Pane Admin Action (UI Only)",
+            description=(
+                "Consolidated human-only side-pane UI action dispatcher: update_safety_config, "
+                "move_window, clear_logs, export_logs, recorder, toggle_vdd, or set_virtual_resolution. "
+                "Callable ONLY by the human inside the MCP App UI."
+            ),
             inputSchema={
                 "type": "object",
+                "required": ["action"],
                 "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "update_safety_config",
+                            "move_window",
+                            "clear_logs",
+                            "export_logs",
+                            "recorder",
+                            "toggle_vdd",
+                            "set_virtual_resolution",
+                        ],
+                    },
                     "failsafe_enabled": {"type": "boolean"},
                     "corner_failsafe_enabled": {"type": "boolean"},
                     "locked_monitor_id": {"type": "integer", "minimum": 0},
@@ -552,88 +569,15 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "blocked_apps": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
                     "overlay_enabled": {"type": "boolean"},
                     "overlay_monitor_id": {"type": "integer", "minimum": 1},
-                },
-                "additionalProperties": False,
-            },
-            _meta=APP_ONLY_META,
-        ),
-        types.Tool(
-            name="app_recorder_action",
-            title="Macro Recorder & Presets Control (UI Only)",
-            description="Start/stop/clear/save/delete/run recorded macros from the side-pane UI.",
-            inputSchema={
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "action": {"type": "string", "enum": ["start", "stop", "clear", "save", "delete", "run"]},
-                    "name": {"type": "string", "maxLength": 80},
-                    "description": {"type": "string", "maxLength": 240},
-                    "monitor_id": {"type": "integer", "minimum": 1},
-                },
-                "additionalProperties": False,
-            },
-            _meta=APP_ONLY_META,
-        ),
-        types.Tool(
-            name="app_export_logs",
-            title="Export Action Audit Log (UI Only)",
-            description="Export the live action audit log in Markdown or JSON format for the user.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "format": {"type": "string", "enum": ["markdown", "json"], "default": "markdown"}
-                },
-                "additionalProperties": False,
-            },
-            _meta=APP_ONLY_META,
-        ),
-        types.Tool(
-            name="app_move_window_to_monitor",
-            title="Move Window to Monitor (UI Only)",
-            description="Move an open window to a target monitor from the side-pane UI (works even while agent control is PAUSED).",
-            inputSchema={
-                "type": "object",
-                "required": ["hwnd", "monitor_id"],
-                "properties": {
                     "hwnd": {"type": "integer", "minimum": 1},
                     "monitor_id": {"type": "integer", "minimum": 1},
-                    "maximize": {"type": "boolean", "default": True},
-                },
-                "additionalProperties": False,
-            },
-            _meta=APP_ONLY_META,
-        ),
-        types.Tool(
-            name="app_clear_logs",
-            title="Clear Action Log (UI Only)",
-            description="Clear the in-memory live action log from the side-pane UI.",
-            inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
-            _meta=APP_ONLY_META,
-        ),
-        types.Tool(
-            name="app_toggle_vdd",
-            title="Enable or Disable Virtual Display Driver (UI Only)",
-            description="Enable or disable the Windows Virtual Display Driver (triggers standard Windows UAC confirmation). Callable ONLY by the human inside the MCP App UI.",
-            inputSchema={
-                "type": "object",
-                "required": ["enabled"],
-                "properties": {
+                    "maximize": {"type": "boolean"},
+                    "format": {"type": "string", "enum": ["markdown", "json"]},
+                    "recorder_op": {"type": "string", "enum": ["start", "stop", "clear", "save", "delete", "run"]},
+                    "name": {"type": "string", "maxLength": 80},
+                    "description": {"type": "string", "maxLength": 240},
                     "enabled": {"type": "boolean"},
                     "instance_id": {"type": "string"},
-                },
-                "additionalProperties": False,
-            },
-            _meta=APP_ONLY_META,
-        ),
-        types.Tool(
-            name="app_set_virtual_resolution",
-            title="Change Virtual Monitor Resolution (UI Only)",
-            description="Switch the resolution of an active virtual monitor instantly (no UAC required). Callable ONLY by the human inside the MCP App UI.",
-            inputSchema={
-                "type": "object",
-                "required": ["monitor_id", "width", "height"],
-                "properties": {
-                    "monitor_id": {"type": "integer", "minimum": 1},
                     "width": {"type": "integer", "minimum": 640, "maximum": 7680},
                     "height": {"type": "integer", "minimum": 480, "maximum": 4320},
                 },
@@ -1504,6 +1448,27 @@ class PCControlBridgeMCP:
             )
 
         # ── App-Only Tools (Human UI ONLY) ──────────────────────────────────
+        if name == "app_panel_action":
+            op = str(args.get("action", "")).strip()
+            forwarded = {k: v for k, v in args.items() if k != "action"}
+            if op == "update_safety_config":
+                return await self.handle_tool("app_update_safety_config", forwarded)
+            if op == "move_window":
+                return await self.handle_tool("app_move_window_to_monitor", forwarded)
+            if op == "clear_logs":
+                return await self.handle_tool("app_clear_logs", {})
+            if op == "export_logs":
+                return await self.handle_tool("app_export_logs", forwarded)
+            if op == "recorder":
+                rec_args = dict(forwarded)
+                rec_args["action"] = rec_args.pop("recorder_op", "")
+                return await self.handle_tool("app_recorder_action", rec_args)
+            if op == "toggle_vdd":
+                return await self.handle_tool("app_toggle_vdd", forwarded)
+            if op == "set_virtual_resolution":
+                return await self.handle_tool("app_set_virtual_resolution", forwarded)
+            return self._error_result(f"Unsupported app_panel_action: {op!r}")
+
         if name == "app_resume_control":
             st = self.safety.resume().model_dump()
             self._sync_overlay()

@@ -272,8 +272,9 @@ function renderMacros(macros: MacroItem[], recorder: RecorderState): void {
     runBtn.className = "btn btn-pri btn-xs";
     runBtn.textContent = "▶ Run";
     runBtn.addEventListener("click", async () => {
-      const snap = await callTool("app_recorder_action", {
-        action: "run",
+      const snap = await callTool("app_panel_action", {
+        action: "recorder",
+        recorder_op: "run",
         name: m.name,
         monitor_id: state.selectedMonitorId,
       });
@@ -288,7 +289,11 @@ function renderMacros(macros: MacroItem[], recorder: RecorderState): void {
     delBtn.className = "btn btn-ghost btn-xs";
     delBtn.textContent = "✕";
     delBtn.addEventListener("click", async () => {
-      const snap = await callTool("app_recorder_action", { action: "delete", name: m.name });
+      const snap = await callTool("app_panel_action", {
+        action: "recorder",
+        recorder_op: "delete",
+        name: m.name,
+      });
       if (snap) {
         applySnapshot(snap);
         showToast(`Deleted "${m.name}"`);
@@ -725,18 +730,18 @@ document.querySelectorAll<HTMLButtonElement>("[data-hk]").forEach((btn) => {
 });
 
 els.toggleFailsafe.addEventListener("change", async () => {
-  const res = await callTool("app_update_safety_config", { failsafe_enabled: els.toggleFailsafe.checked });
+  const res = await callTool("app_panel_action", { action: "update_safety_config", failsafe_enabled: els.toggleFailsafe.checked });
   if (res?.safety) renderSafety(res.safety);
 });
 
 els.toggleCorner.addEventListener("change", async () => {
-  const res = await callTool("app_update_safety_config", { corner_failsafe_enabled: els.toggleCorner.checked });
+  const res = await callTool("app_panel_action", { action: "update_safety_config", corner_failsafe_enabled: els.toggleCorner.checked });
   if (res?.safety) renderSafety(res.safety);
 });
 
 els.toggleMonitorLock.addEventListener("change", async () => {
   const target = els.toggleMonitorLock.checked ? state.selectedMonitorId : 0;
-  const res = await callTool("app_update_safety_config", { locked_monitor_id: target });
+  const res = await callTool("app_panel_action", { action: "update_safety_config", locked_monitor_id: target });
   if (res?.safety) {
     renderSafety(res.safety);
     showToast(target > 0 ? `Agent locked to Monitor #${target} only` : "Monitor lock disabled");
@@ -744,7 +749,7 @@ els.toggleMonitorLock.addEventListener("change", async () => {
 });
 
 els.toggleClipboard.addEventListener("change", async () => {
-  const res = await callTool("app_update_safety_config", { clipboard_enabled: els.toggleClipboard.checked });
+  const res = await callTool("app_panel_action", { action: "update_safety_config", clipboard_enabled: els.toggleClipboard.checked });
   if (res?.safety) {
     renderSafety(res.safety);
     showToast(els.toggleClipboard.checked ? "Clipboard opt-in enabled" : "Clipboard access disabled");
@@ -752,7 +757,8 @@ els.toggleClipboard.addEventListener("change", async () => {
 });
 
 els.toggleOverlay.addEventListener("change", async () => {
-  const res = await callTool("app_update_safety_config", {
+  const res = await callTool("app_panel_action", {
+    action: "update_safety_config",
     overlay_enabled: els.toggleOverlay.checked,
     overlay_monitor_id: state.selectedMonitorId,
   });
@@ -763,7 +769,8 @@ els.toggleOverlay.addEventListener("change", async () => {
 });
 
 els.togglePrivacyShield.addEventListener("change", async () => {
-  const res = await callTool("app_update_safety_config", {
+  const res = await callTool("app_panel_action", {
+    action: "update_safety_config",
     privacy_shield_enabled: els.togglePrivacyShield.checked,
   });
   if (res?.safety) {
@@ -777,7 +784,7 @@ els.btnSaveBlocklist.addEventListener("click", async () => {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const res = await callTool("app_update_safety_config", { blocked_apps: list });
+  const res = await callTool("app_panel_action", { action: "update_safety_config", blocked_apps: list });
   if (res?.safety) {
     renderSafety(res.safety);
     showToast(`Saved ${list.length} protected app rule(s)`);
@@ -803,7 +810,7 @@ els.btnLaunchApp.addEventListener("click", async () => {
 
 els.btnRecToggle.addEventListener("click", async () => {
   const act = state.recorder.recording ? "stop" : "start";
-  const snap = await callTool("app_recorder_action", { action: act, monitor_id: state.selectedMonitorId });
+  const snap = await callTool("app_panel_action", { action: "recorder", recorder_op: act, monitor_id: state.selectedMonitorId });
   if (snap) {
     applySnapshot(snap);
     showToast(act === "start" ? "Recording actions…" : "Recording stopped");
@@ -811,7 +818,7 @@ els.btnRecToggle.addEventListener("click", async () => {
 });
 
 els.btnRecClear.addEventListener("click", async () => {
-  const snap = await callTool("app_recorder_action", { action: "clear" });
+  const snap = await callTool("app_panel_action", { action: "recorder", recorder_op: "clear" });
   if (snap) applySnapshot(snap);
 });
 
@@ -821,8 +828,9 @@ els.btnMacroSave.addEventListener("click", async () => {
     showToast("Enter a macro name first", true);
     return;
   }
-  const snap = await callTool("app_recorder_action", {
-    action: "save",
+  const snap = await callTool("app_panel_action", {
+    action: "recorder",
+    recorder_op: "save",
     name,
     monitor_id: state.selectedMonitorId,
   });
@@ -834,7 +842,7 @@ els.btnMacroSave.addEventListener("click", async () => {
 });
 
 async function exportAuditLogs(format: "markdown" | "json"): Promise<void> {
-  const res = await callTool("app_export_logs", { format });
+  const res = await callTool("app_panel_action", { action: "export_logs", format });
   if (!res?.content) return;
   const blob = new Blob([res.content], {
     type: format === "json" ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8",
@@ -883,7 +891,8 @@ async function refreshWindowsList(): Promise<void> {
     btn.className = "btn btn-pri btn-xs";
     btn.textContent = `→ #${state.selectedMonitorId}`;
     btn.addEventListener("click", async () => {
-      const moved = await callTool("app_move_window_to_monitor", {
+      const moved = await callTool("app_panel_action", {
+        action: "move_window",
         hwnd: w.hwnd,
         monitor_id: state.selectedMonitorId,
         maximize: true,
@@ -906,7 +915,7 @@ els.windowsCard.addEventListener("toggle", () => {
 });
 
 els.clearLogsBtn.addEventListener("click", async () => {
-  await callTool("app_clear_logs");
+  await callTool("app_panel_action", { action: "clear_logs" });
   renderLogs([]);
 });
 
@@ -918,7 +927,8 @@ els.btnVddToggle.addEventListener("click", async () => {
   renderVdd(state.vdd);
   showToast(targetEnabled ? "Enabling Virtual Screen (approve UAC)…" : "Disabling Virtual Screen (approve UAC)…");
   try {
-    const snap = await callTool("app_toggle_vdd", {
+    const snap = await callTool("app_panel_action", {
+      action: "toggle_vdd",
       enabled: targetEnabled,
       instance_id: primary.instance_id,
     });
@@ -940,7 +950,12 @@ els.btnVddRes.addEventListener("click", async () => {
   const width = parseInt(wStr, 10);
   const height = parseInt(hStr, 10);
   if (!width || !height) return;
-  const snap = await callTool("app_set_virtual_resolution", { monitor_id: activeId, width, height });
+  const snap = await callTool("app_panel_action", {
+    action: "set_virtual_resolution",
+    monitor_id: activeId,
+    width,
+    height,
+  });
   if (snap) {
     applySnapshot(snap);
     showToast(`Virtual Monitor #${activeId} set to ${width}×${height}`);

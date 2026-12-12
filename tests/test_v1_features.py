@@ -302,7 +302,7 @@ def test_mcp_v1_tools_and_click_ui_element(tmp_path: Path, monkeypatch):
         meta = tool_map[model_tool].meta or {}
         assert meta.get("ui", {}).get("visibility") != ["app"]
 
-    for app_tool in ("app_recorder_action", "app_export_logs", "app_resume_control", "app_update_safety_config"):
+    for app_tool in ("app_resume_control", "app_get_live_frame", "app_panel_action"):
         assert app_tool in tool_map
         assert tool_map[app_tool].meta["ui"]["visibility"] == ["app"]
 
@@ -357,7 +357,7 @@ def test_mcp_v1_tools_and_click_ui_element(tmp_path: Path, monkeypatch):
     assert not res_run.isError
     assert res_run.structuredContent["executed"] == 1
 
-    # Export logs via app-only tool
-    res_exp = asyncio.run(ctrl.handle_tool("app_export_logs", {"format": "markdown"}))
+    # Export logs via consolidated app_panel_action tool
+    res_exp = asyncio.run(ctrl.handle_tool("app_panel_action", {"action": "export_logs", "format": "markdown"}))
     assert not res_exp.isError
     assert "# PC Control Bridge" in res_exp.structuredContent["content"]
