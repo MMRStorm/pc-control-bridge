@@ -162,6 +162,25 @@
         </div>
       </details>
 
+      <details class="card" id="rules-card">
+        <summary>Agent Rules <code id="rules-badge" class="pill pill-ok">11/11</code></summary>
+        <div class="card-body">
+          <div class="btn-row">
+            <span class="hint">Check/uncheck or edit rules (synced live to AGENTS.md)</span>
+            <button id="btn-rules-reset" type="button" class="btn btn-ghost btn-xs">↺ Reset</button>
+          </div>
+          <div id="rules-list" class="rules-list"></div>
+          <div class="divider"></div>
+          <div class="rule-add-form">
+            <input id="in-rule-title" type="text" class="input" placeholder="New rule title (e.g. No Discord DMs)" />
+            <div class="grid-launch">
+              <input id="in-rule-text" type="text" class="input" placeholder="Rule instruction for the AI agent..." />
+              <button id="btn-rule-add" type="button" class="btn btn-pri btn-sm">+ Add</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
       <details class="card">
         <summary>Safety, Monitor Lock, Privacy Shield &amp; Overlay</summary>
         <div class="card-body">

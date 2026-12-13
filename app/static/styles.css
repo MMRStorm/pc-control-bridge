@@ -769,6 +769,58 @@ body {
   cursor: pointer;
 }
 
+.rules-list-web {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.rule-item-web {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--success);
+}
+
+.rule-item-web.is-disabled {
+  opacity: 0.55;
+  border-left-color: var(--border);
+}
+
+.rule-head-web {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rule-title-web {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-desc-web {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding-left: 20px;
+  line-height: 1.3;
+}
+
+.rule-add-web {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 /* ── Live Action Log ────────────────────────────────────────────────────── */
 
 .log-card {

@@ -376,3 +376,28 @@ class RecorderStatus(BaseModel):
 class MacrosResponse(BaseModel):
     macros: list[MacroDefinition] = Field(default_factory=list)
     recorder: RecorderStatus = Field(default_factory=RecorderStatus)
+
+
+class AgentRule(BaseModel):
+    id: str = Field(..., min_length=1, max_length=64)
+    title: str = Field(..., min_length=1, max_length=100)
+    text: str = Field(..., min_length=1, max_length=400)
+    enabled: bool = True
+    builtin: bool = False
+
+
+class AgentRuleCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=100)
+    text: str = Field(..., min_length=1, max_length=400)
+    enabled: bool = True
+
+
+class AgentRuleUpdateRequest(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=100)
+    text: str | None = Field(None, min_length=1, max_length=400)
+    enabled: bool | None = None
+
+
+class AgentRulesResponse(BaseModel):
+    rules: list[AgentRule] = Field(default_factory=list)
+    agents_md_synced: bool = False

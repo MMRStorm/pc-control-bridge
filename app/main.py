@@ -29,6 +29,9 @@ from app.macros import MacroStore
 from app.models import (
     ActionLogEntry,
     ActionResponse,
+    AgentRuleCreateRequest,
+    AgentRuleUpdateRequest,
+    AgentRulesResponse,
     BatchActionsRequest,
     BatchActionsResponse,
     BatchStep,
@@ -66,6 +69,7 @@ from app.models import (
     WindowsResponse,
 )
 from app.overlay import VisualOverlay
+from app.rules_store import RulesStore
 from app.safety import ControlPausedError, SafetyController
 from app.security import (
     ConcurrencyGuard,
@@ -153,6 +157,7 @@ def create_app(
     input_controller: Win32InputController | None = None,
     safety_controller: SafetyController | None = None,
     macro_store: MacroStore | None = None,
+    rules_store: RulesStore | None = None,
     overlay_controller: VisualOverlay | None = None,
     enable_background_watchers: bool = True,
     max_mjpeg_streams: int = 4,
@@ -170,6 +175,7 @@ def create_app(
         enable_background_watchers=enable_background_watchers,
     )
     macros = macro_store or MacroStore()
+    rules = rules_store or RulesStore()
     overlay = overlay_controller or VisualOverlay(allow_win32_window=enable_background_watchers)
     login_limiter = LoginRateLimiter(max_failures=8, window_seconds=60.0)
     stream_guard = ConcurrencyGuard(max_slots=max_mjpeg_streams)
@@ -261,6 +267,7 @@ def create_app(
     app.state.input = win_input
     app.state.safety = safety
     app.state.macros = macros
+    app.state.rules = rules
     app.state.overlay = overlay
     app.state.login_limiter = login_limiter
     app.state.stream_guard = stream_guard
@@ -1060,6 +1067,57 @@ def create_app(
     async def clear_macro_recorder():
         """Clear recorded steps buffer."""
         return macros.clear_recording()
+
+    # ── Customizable Agent Rules ────────────────────────────────────────────
+
+    @app.get("/api/rules", response_model=AgentRulesResponse, tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def get_agent_rules():
+        """List all customizable agent behavioral rules (enabled/disabled & editable)."""
+        return AgentRulesResponse(rules=rules.list_rules(), agents_md_synced=False)
+
+    @app.post("/api/rules", response_model=AgentRulesResponse, tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def create_agent_rule(req: AgentRuleCreateRequest):
+        """Add a new custom agent behavioral rule."""
+        try:
+            created, synced = rules.add_rule(req.title, req.text, enabled=req.enabled)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        safety.record_log(category="safety", action="rule_added", details=f"Added rule '{created.title}'")
+        return AgentRulesResponse(rules=rules.list_rules(), agents_md_synced=synced)
+
+    @app.put("/api/rules/{rule_id}", response_model=AgentRulesResponse, tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def update_agent_rule(rule_id: str, req: AgentRuleUpdateRequest):
+        """Toggle or edit an existing agent behavioral rule."""
+        try:
+            updated, synced = rules.update_rule(
+                rule_id,
+                title=req.title,
+                text=req.text,
+                enabled=req.enabled,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        state_lbl = "ON" if updated.enabled else "OFF"
+        safety.record_log(category="safety", action="rule_updated", details=f"Rule '{updated.title}' [{state_lbl}]")
+        return AgentRulesResponse(rules=rules.list_rules(), agents_md_synced=synced)
+
+    @app.delete("/api/rules/{rule_id}", response_model=AgentRulesResponse, tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def delete_agent_rule(rule_id: str):
+        """Delete an agent behavioral rule by ID."""
+        deleted, synced = rules.delete_rule(rule_id)
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Rule '{rule_id}' not found.")
+        safety.record_log(category="safety", action="rule_deleted", details=f"Deleted rule '{rule_id}'")
+        return AgentRulesResponse(rules=rules.list_rules(), agents_md_synced=synced)
+
+    @app.post("/api/rules/reset", response_model=AgentRulesResponse, tags=["Safety"], dependencies=[Depends(require_auth)])
+    async def reset_agent_rules():
+        """Restore the default built-in agent behavioral rules."""
+        restored, synced = rules.reset_defaults()
+        safety.record_log(category="safety", action="rules_reset", details=f"Reset {len(restored)} default agent rules")
+        return AgentRulesResponse(rules=restored, agents_md_synced=synced)
 
     @app.get("/api/windows", response_model=WindowsResponse, tags=["Windows"], dependencies=[Depends(require_auth)])
     async def get_windows():

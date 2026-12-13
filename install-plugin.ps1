@@ -79,12 +79,18 @@ Copy-Item -Path $DistHtml -Destination (Join-Path $dstUiDist "app.html") -Force
 $dstApp = Join-Path $TargetDir "app"
 if (Test-Path $dstApp) { Remove-Item -Path $dstApp -Recurse -Force }
 New-Item -ItemType Directory -Path $dstApp -Force | Out-Null
-foreach ($py in @("__init__.py", "batch.py", "capture.py", "config.py", "input_win32.py", "macros.py", "models.py", "overlay.py", "safety.py", "uia_ocr.py", "vdd.py", "windows_win32.py")) {
+foreach ($py in @("__init__.py", "batch.py", "capture.py", "config.py", "input_win32.py", "macros.py", "models.py", "overlay.py", "rules_store.py", "safety.py", "uia_ocr.py", "vdd.py", "windows_win32.py")) {
     Copy-Item -Path (Join-Path $AppSrc $py) -Destination (Join-Path $dstApp $py) -Force
 }
 
-# Clean any __pycache__ copied accidentally
-Get-ChildItem -Path $TargetDir -Directory -Recurse -Filter "__pycache__" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+# Clean any __pycache__ copied into app/ or server/ (never touch running .venv)
+foreach ($cleanSub in @("app", "server")) {
+    $cleanPath = Join-Path $TargetDir $cleanSub
+    if (Test-Path $cleanPath) {
+        Get-ChildItem -Path $cleanPath -Directory -Recurse -Filter "__pycache__" -ErrorAction SilentlyContinue |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 # Create or reuse plugin-local .venv
 $VenvDir = Join-Path $TargetDir ".venv"

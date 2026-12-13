@@ -336,6 +336,27 @@
         </details>
       </section>
 
+      <!-- Customizable Agent Rules -->
+      <section class="card card-compact">
+        <details class="sub-details sub-details-plain" id="rules-details">
+          <summary>Agent Rules <code id="rules-badge">11/11</code></summary>
+          <div class="details-body">
+            <div class="row-actions">
+              <button id="btn-rules-refresh" type="button" class="btn btn-secondary btn-xs">↻ Refresh</button>
+              <button id="btn-rules-reset" type="button" class="btn btn-ghost btn-xs">↺ Reset Defaults</button>
+            </div>
+            <div id="rules-list" class="rules-list-web"></div>
+            <div class="rule-add-web">
+              <input id="rule-title-input" type="text" class="input" placeholder="New rule title..." />
+              <div class="inline-form">
+                <input id="rule-text-input" type="text" class="input" placeholder="Instruction for the AI agent..." />
+                <button id="btn-rule-add" type="button" class="btn btn-primary btn-xs">+ Add</button>
+              </div>
+            </div>
+          </div>
+        </details>
+      </section>
+
       <!-- Safety & Failsafe Settings -->
       <section class="card card-compact">
         <div class="card-header">

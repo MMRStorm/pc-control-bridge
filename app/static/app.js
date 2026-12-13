@@ -103,6 +103,14 @@
     btnLaunchApp: document.getElementById("btn-launch-app"),
     btnRefreshWindows: document.getElementById("btn-refresh-windows"),
     windowsList: document.getElementById("windows-list"),
+    rulesDetails: document.getElementById("rules-details"),
+    rulesBadge: document.getElementById("rules-badge"),
+    rulesList: document.getElementById("rules-list"),
+    btnRulesRefresh: document.getElementById("btn-rules-refresh"),
+    btnRulesReset: document.getElementById("btn-rules-reset"),
+    ruleTitleInput: document.getElementById("rule-title-input"),
+    ruleTextInput: document.getElementById("rule-text-input"),
+    btnRuleAdd: document.getElementById("btn-rule-add"),
     actionLog: document.getElementById("action-log"),
     clearLogsBtn: document.getElementById("clear-logs-btn"),
     toast: document.getElementById("toast"),
@@ -1012,6 +1020,119 @@
     if (els.windowsDetails.open) refreshWindows();
   });
 
+  function renderWebRules(rules) {
+    if (!els.rulesList || !els.rulesBadge) return;
+    const active = rules.filter((r) => r.enabled).length;
+    els.rulesBadge.textContent = `${active}/${rules.length}`;
+    els.rulesList.replaceChildren();
+    for (const r of rules) {
+      const item = document.createElement("div");
+      item.className = r.enabled ? "rule-item-web" : "rule-item-web is-disabled";
+
+      const head = document.createElement("div");
+      head.className = "rule-head-web";
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = Boolean(r.enabled);
+      cb.addEventListener("change", () => {
+        api(`/api/rules/${encodeURIComponent(r.id)}`, {
+          method: "PUT",
+          body: JSON.stringify({ enabled: cb.checked }),
+        })
+          .then((d) => renderWebRules(d.rules || []))
+          .catch(() => {});
+      });
+
+      const title = document.createElement("span");
+      title.className = "rule-title-web";
+      title.textContent = r.title;
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-ghost btn-xs";
+      editBtn.textContent = "✎";
+      editBtn.addEventListener("click", () => {
+        const nextTitle = window.prompt("Edit rule title:", r.title);
+        if (nextTitle === null || !nextTitle.trim()) return;
+        const nextText = window.prompt("Edit rule instruction:", r.text);
+        if (nextText === null || !nextText.trim()) return;
+        api(`/api/rules/${encodeURIComponent(r.id)}`, {
+          method: "PUT",
+          body: JSON.stringify({ title: nextTitle.trim(), text: nextText.trim() }),
+        })
+          .then((d) => {
+            renderWebRules(d.rules || []);
+            showToast(`Updated "${nextTitle.trim()}"`);
+          })
+          .catch(() => {});
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-ghost btn-xs";
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", () => {
+        api(`/api/rules/${encodeURIComponent(r.id)}`, { method: "DELETE" })
+          .then((d) => renderWebRules(d.rules || []))
+          .catch(() => {});
+      });
+
+      head.append(cb, title, editBtn, delBtn);
+
+      const desc = document.createElement("div");
+      desc.className = "rule-desc-web";
+      desc.textContent = r.text;
+
+      item.append(head, desc);
+      els.rulesList.appendChild(item);
+    }
+  }
+
+  async function loadRules() {
+    try {
+      const data = await api("/api/rules");
+      renderWebRules(data.rules || []);
+    } catch {
+      // Handled by api()
+    }
+  }
+
+  if (els.btnRulesRefresh) els.btnRulesRefresh.addEventListener("click", loadRules);
+  if (els.rulesDetails) {
+    els.rulesDetails.addEventListener("toggle", () => {
+      if (els.rulesDetails.open) loadRules();
+    });
+  }
+  if (els.btnRulesReset) {
+    els.btnRulesReset.addEventListener("click", () => {
+      api("/api/rules/reset", { method: "POST" })
+        .then((d) => {
+          renderWebRules(d.rules || []);
+          showToast("Default rules restored");
+        })
+        .catch(() => {});
+    });
+  }
+  if (els.btnRuleAdd && els.ruleTitleInput && els.ruleTextInput) {
+    els.btnRuleAdd.addEventListener("click", () => {
+      const title = els.ruleTitleInput.value.trim();
+      const text = els.ruleTextInput.value.trim();
+      if (!title || !text) return;
+      api("/api/rules", {
+        method: "POST",
+        body: JSON.stringify({ title, text, enabled: true }),
+      })
+        .then((d) => {
+          els.ruleTitleInput.value = "";
+          els.ruleTextInput.value = "";
+          renderWebRules(d.rules || []);
+          showToast(`Added rule "${title}"`);
+        })
+        .catch(() => {});
+    });
+  }
+
   els.clearLogsBtn.addEventListener("click", () => {
     api("/api/logs", { method: "DELETE" }).catch(() => {});
   });
@@ -1020,6 +1141,7 @@
   async function bootstrapAuthenticated() {
     await loadMonitors();
     loadVddStatus();
+    loadRules();
     connectEvents();
     await pollCursor();
     clearInterval(state.cursorTimer);

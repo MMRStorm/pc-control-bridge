@@ -42,6 +42,14 @@ interface RecorderState {
   recorded_steps: unknown[];
 }
 
+interface AgentRuleItem {
+  id: string;
+  title: string;
+  text: string;
+  enabled: boolean;
+  builtin?: boolean;
+}
+
 interface WindowItem {
   hwnd: number;
   title: string;
@@ -77,6 +85,7 @@ interface PanelSnapshot {
     virtual_resolutions?: string[];
   };
   safety?: SafetyStatus;
+  rules?: AgentRuleItem[];
   macros?: MacroItem[];
   recorder?: RecorderState;
   cursor?: { x: number; y: number };
@@ -105,6 +114,9 @@ const state = {
   },
   macros: [] as MacroItem[],
   recorder: { recording: false, recorded_steps: [] as unknown[] },
+  rules: [] as AgentRuleItem[],
+  editingRuleId: null as string | null,
+  lastRulesKey: "",
   cursor: null as { x: number; y: number } | null,
   hover: null as { x: number; y: number } | null,
   showGrid: true,
@@ -174,6 +186,12 @@ const els = {
   inMacroName: $<HTMLInputElement>("in-macro-name"),
   btnMacroSave: $<HTMLButtonElement>("btn-macro-save"),
   macrosList: $<HTMLDivElement>("macros-list"),
+  rulesBadge: $<HTMLElement>("rules-badge"),
+  rulesList: $<HTMLDivElement>("rules-list"),
+  btnRulesReset: $<HTMLButtonElement>("btn-rules-reset"),
+  inRuleTitle: $<HTMLInputElement>("in-rule-title"),
+  inRuleText: $<HTMLInputElement>("in-rule-text"),
+  btnRuleAdd: $<HTMLButtonElement>("btn-rule-add"),
   hotkeysInfo: $<HTMLDivElement>("hotkeys-info"),
   vddDevName: $<HTMLSpanElement>("vdd-dev-name"),
   btnVddToggle: $<HTMLButtonElement>("btn-vdd-toggle"),
@@ -306,6 +324,155 @@ function renderMacros(macros: MacroItem[], recorder: RecorderState): void {
   }
 }
 
+function renderRules(rules: AgentRuleItem[], force = false): void {
+  state.rules = rules;
+  const activeCount = rules.filter((r) => r.enabled).length;
+  els.rulesBadge.className = activeCount > 0 ? "pill pill-ok" : "pill pill-muted";
+  els.rulesBadge.textContent = `${activeCount}/${rules.length}`;
+
+  const key = JSON.stringify(rules) + "|" + (state.editingRuleId || "");
+  if (!force && key === state.lastRulesKey) return;
+  if (!force && state.editingRuleId !== null) return;
+  state.lastRulesKey = key;
+
+  els.rulesList.replaceChildren();
+  if (rules.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "hint";
+    empty.textContent = "No rules configured. Add one below or click Reset.";
+    els.rulesList.appendChild(empty);
+    return;
+  }
+
+  for (const r of rules) {
+    const item = document.createElement("div");
+    item.className = r.enabled ? "rule-item" : "rule-item is-disabled";
+
+    if (state.editingRuleId === r.id) {
+      const box = document.createElement("div");
+      box.className = "rule-edit-box";
+
+      const titleIn = document.createElement("input");
+      titleIn.type = "text";
+      titleIn.className = "input";
+      titleIn.value = r.title;
+
+      const textIn = document.createElement("input");
+      textIn.type = "text";
+      textIn.className = "input";
+      textIn.value = r.text;
+
+      const rowBtns = document.createElement("div");
+      rowBtns.className = "btn-row";
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn btn-pri btn-xs";
+      saveBtn.textContent = "Save";
+      saveBtn.addEventListener("click", async () => {
+        const nextTitle = titleIn.value.trim();
+        const nextText = textIn.value.trim();
+        if (!nextTitle || !nextText) {
+          showToast("Title and instruction required", true);
+          return;
+        }
+        state.editingRuleId = null;
+        const snap = await callTool("app_panel_action", {
+          action: "rules",
+          rules_op: "update",
+          rule_id: r.id,
+          title: nextTitle,
+          text: nextText,
+          enabled: r.enabled,
+        });
+        if (snap) {
+          if (snap.rules) renderRules(snap.rules, true);
+          applySnapshot(snap);
+          showToast(`Saved rule "${nextTitle}"`);
+        }
+      });
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-ghost btn-xs";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        state.editingRuleId = null;
+        renderRules(state.rules, true);
+      });
+
+      rowBtns.append(saveBtn, cancelBtn);
+      box.append(titleIn, textIn, rowBtns);
+      item.appendChild(box);
+      els.rulesList.appendChild(item);
+      continue;
+    }
+
+    const head = document.createElement("div");
+    head.className = "rule-head";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = Boolean(r.enabled);
+    cb.title = "Enable / disable rule";
+    cb.addEventListener("change", async () => {
+      const snap = await callTool("app_panel_action", {
+        action: "rules",
+        rules_op: "toggle",
+        rule_id: r.id,
+        enabled: cb.checked,
+      });
+      if (snap) {
+        if (snap.rules) renderRules(snap.rules, true);
+        applySnapshot(snap);
+        showToast(`${r.title}: ${cb.checked ? "ON" : "OFF"}`);
+      }
+    });
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "rule-title";
+    titleSpan.title = r.title;
+    titleSpan.textContent = r.title;
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-ghost btn-xs";
+    editBtn.textContent = "✎";
+    editBtn.title = "Edit rule";
+    editBtn.addEventListener("click", () => {
+      state.editingRuleId = r.id;
+      renderRules(state.rules, true);
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-ghost btn-xs";
+    delBtn.textContent = "✕";
+    delBtn.title = "Delete rule";
+    delBtn.addEventListener("click", async () => {
+      const snap = await callTool("app_panel_action", {
+        action: "rules",
+        rules_op: "delete",
+        rule_id: r.id,
+      });
+      if (snap) {
+        if (snap.rules) renderRules(snap.rules, true);
+        applySnapshot(snap);
+        showToast(`Removed rule "${r.title}"`);
+      }
+    });
+
+    head.append(cb, titleSpan, editBtn, delBtn);
+
+    const desc = document.createElement("div");
+    desc.className = "rule-desc";
+    desc.textContent = r.text;
+
+    item.append(head, desc);
+    els.rulesList.appendChild(item);
+  }
+}
+
 function renderMonitors(monitors: MonitorInfo[], selectedId?: number): void {
   const prevKey = state.monitors.map((m) => `${m.id}:${m.name}:${m.width}x${m.height}`).join("|");
   const nextKey = monitors.map((m) => `${m.id}:${m.name}:${m.width}x${m.height}`).join("|");
@@ -423,6 +590,7 @@ function applySnapshot(snap: PanelSnapshot): void {
   if (snap.monitors) renderMonitors(snap.monitors, snap.selected_monitor_id);
   if (snap.vdd) renderVdd(snap.vdd);
   if (snap.safety) renderSafety(snap.safety);
+  if (snap.rules) renderRules(snap.rules);
   if (snap.macros || snap.recorder) {
     renderMacros(snap.macros || state.macros, snap.recorder || state.recorder);
   }
@@ -860,6 +1028,39 @@ async function exportAuditLogs(format: "markdown" | "json"): Promise<void> {
 
 els.exportMdBtn.addEventListener("click", () => exportAuditLogs("markdown"));
 els.exportJsonBtn.addEventListener("click", () => exportAuditLogs("json"));
+
+els.btnRuleAdd.addEventListener("click", async () => {
+  const title = els.inRuleTitle.value.trim();
+  const text = els.inRuleText.value.trim();
+  if (!title || !text) {
+    showToast("Enter both rule title and instruction", true);
+    return;
+  }
+  const snap = await callTool("app_panel_action", {
+    action: "rules",
+    rules_op: "add",
+    title,
+    text,
+    enabled: true,
+  });
+  if (snap) {
+    els.inRuleTitle.value = "";
+    els.inRuleText.value = "";
+    if (snap.rules) renderRules(snap.rules, true);
+    applySnapshot(snap);
+    showToast(`Added rule "${title}"`);
+  }
+});
+
+els.btnRulesReset.addEventListener("click", async () => {
+  state.editingRuleId = null;
+  const snap = await callTool("app_panel_action", { action: "rules", rules_op: "reset" });
+  if (snap) {
+    if (snap.rules) renderRules(snap.rules, true);
+    applySnapshot(snap);
+    showToast("Default agent rules restored");
+  }
+});
 
 async function refreshWindowsList(): Promise<void> {
   const res = (await callTool("list_windows")) as ({ windows?: WindowItem[] } & PanelSnapshot) | null;

@@ -432,6 +432,58 @@ html, body {
   margin-left: 4px;
 }
 
+.rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.rule-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--success);
+}
+
+.rule-item.is-disabled {
+  opacity: 0.55;
+  border-left-color: var(--border);
+}
+
+.rule-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rule-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-desc {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+  padding-left: 20px;
+}
+
+.rule-add-form, .rule-edit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 .log-card {
   flex: 1;
   display: flex;

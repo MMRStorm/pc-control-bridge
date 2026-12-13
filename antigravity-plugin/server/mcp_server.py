@@ -49,6 +49,7 @@ from app.input_win32 import InputAbortedError, Win32InputController
 from app.macros import MacroStore
 from app.models import BatchStep, MacroSaveRequest
 from app.overlay import VisualOverlay
+from app.rules_store import RulesStore
 from app.safety import ControlPausedError, SafetyController
 from app.uia_ocr import inspect_ui_tree, ocr_image_bytes
 from app.vdd import get_vdd_status, set_vdd_enabled, set_virtual_monitor_resolution
@@ -559,6 +560,7 @@ def _build_tool_definitions() -> list[types.Tool]:
                             "recorder",
                             "toggle_vdd",
                             "set_virtual_resolution",
+                            "rules",
                         ],
                     },
                     "failsafe_enabled": {"type": "boolean"},
@@ -580,6 +582,10 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "instance_id": {"type": "string"},
                     "width": {"type": "integer", "minimum": 640, "maximum": 7680},
                     "height": {"type": "integer", "minimum": 480, "maximum": 4320},
+                    "rules_op": {"type": "string", "enum": ["toggle", "update", "add", "delete", "reset"]},
+                    "rule_id": {"type": "string", "maxLength": 64},
+                    "title": {"type": "string", "maxLength": 100},
+                    "text": {"type": "string", "maxLength": 400},
                 },
                 "additionalProperties": False,
             },
@@ -598,6 +604,7 @@ class PCControlBridgeMCP:
         input_controller: Win32InputController | None = None,
         safety_controller: SafetyController | None = None,
         macro_store: MacroStore | None = None,
+        rules_store: RulesStore | None = None,
         overlay_controller: VisualOverlay | None = None,
         app_html_path: Path | None = None,
         enable_background_watchers: bool = True,
@@ -611,6 +618,8 @@ class PCControlBridgeMCP:
             enable_background_watchers=enable_background_watchers,
         )
         self.macros = macro_store or MacroStore()
+        default_agents_md = (_PLUGIN_DIR / "rules" / "AGENTS.md") if (_PLUGIN_DIR / "plugin.json").exists() else None
+        self.rules = rules_store or RulesStore(agents_md_path=default_agents_md)
         self.overlay = overlay_controller or VisualOverlay(allow_win32_window=enable_background_watchers)
         self.app_html_path = app_html_path or _default_app_html_path()
         self.selected_monitor_id: int = 1
@@ -710,6 +719,8 @@ class PCControlBridgeMCP:
             "virtual_desktop": get_virtual_desktop_bounds(),
             "vdd": self._get_vdd_cached(monitors, force=refresh_vdd),
             "safety": self.safety.get_status().model_dump(),
+            "rules": [r.model_dump() for r in self.rules.list_rules()],
+            "active_rules": [{"id": r.id, "title": r.title, "text": r.text} for r in self.rules.active_rules()],
             "macros": [m.model_dump() for m in self.macros.list_macros()],
             "recorder": self.macros.get_recorder_status().model_dump(),
             "cursor": {"x": cx, "y": cy},
@@ -1428,6 +1439,7 @@ class PCControlBridgeMCP:
             cx, cy = get_cursor_position()
             data = {
                 "safety": self.safety.get_status().model_dump(),
+                "active_rules": [{"id": r.id, "title": r.title, "text": r.text} for r in self.rules.active_rules()],
                 "cursor": {"x": cx, "y": cy},
                 "recent_logs": [entry.model_dump() for entry in self.safety.get_logs(limit=25)],
             }
@@ -1467,6 +1479,49 @@ class PCControlBridgeMCP:
                 return await self.handle_tool("app_toggle_vdd", forwarded)
             if op == "set_virtual_resolution":
                 return await self.handle_tool("app_set_virtual_resolution", forwarded)
+            if op == "rules":
+                rules_op = str(forwarded.get("rules_op", "")).strip()
+                try:
+                    if rules_op in ("toggle", "update"):
+                        rid = str(forwarded.get("rule_id", "")).strip()
+                        updated, _synced = self.rules.update_rule(
+                            rid,
+                            title=forwarded.get("title"),
+                            text=forwarded.get("text"),
+                            enabled=forwarded.get("enabled"),
+                        )
+                        msg = f"Updated rule '{updated.title}' ({'ON' if updated.enabled else 'OFF'})"
+                        self.safety.record_log(category="safety", action="rule_updated", details=msg)
+                    elif rules_op == "add":
+                        created, _synced = self.rules.add_rule(
+                            str(forwarded.get("title", "")),
+                            str(forwarded.get("text", "")),
+                            enabled=bool(forwarded.get("enabled", True)),
+                        )
+                        msg = f"Added rule '{created.title}'"
+                        self.safety.record_log(category="safety", action="rule_added", details=msg)
+                    elif rules_op == "delete":
+                        rid = str(forwarded.get("rule_id", "")).strip()
+                        deleted, _synced = self.rules.delete_rule(rid)
+                        if not deleted:
+                            return self._error_result(f"Rule '{rid}' not found.")
+                        msg = f"Deleted rule '{rid}'"
+                        self.safety.record_log(category="safety", action="rule_deleted", details=msg)
+                    elif rules_op == "reset":
+                        restored, _synced = self.rules.reset_defaults()
+                        msg = f"Reset {len(restored)} default rules"
+                        self.safety.record_log(category="safety", action="rules_reset", details=msg)
+                    else:
+                        return self._error_result(f"Unsupported rules_op: {rules_op!r}")
+                except (KeyError, ValueError) as exc:
+                    return self._error_result(str(exc))
+
+                snap = await asyncio.to_thread(self._build_panel_snapshot, None, refresh_vdd=False)
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=msg)],
+                    structuredContent=snap,
+                    isError=False,
+                )
             return self._error_result(f"Unsupported app_panel_action: {op!r}")
 
         if name == "app_resume_control":
