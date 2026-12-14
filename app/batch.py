@@ -60,6 +60,35 @@ def execute_batch_steps(
                 summary.append(detail)
                 continue
 
+            if step.type == "look":
+                dx = int(step.dx or 0)
+                dy = int(step.dy or 0)
+                detail = f"Look ({dx:+d}, {dy:+d}) in {step.duration_ms}ms"
+                if step.hold_keys:
+                    detail += f" while holding [{'+'.join(step.hold_keys)}]"
+                safety.assert_allowed("mouse", "look", detail, monitor_id=mon_id)
+                if privacy_check:
+                    privacy_check(mon_id, "look")
+                safety.mark_action_start()
+                try:
+                    with win_input.hold_keys(
+                        step.hold_keys,
+                        use_scancode=step.use_scancode,
+                        abort_check=lambda: safety.assert_not_aborted(),
+                    ):
+                        win_input.mouse_look(
+                            dx,
+                            dy,
+                            steps=step.steps,
+                            duration_ms=step.duration_ms,
+                            abort_check=lambda: safety.assert_not_aborted(),
+                        )
+                finally:
+                    safety.mark_action_end(None)
+                safety.record_log(category="mouse", action="look", details=detail, monitor_id=mon_id)
+                summary.append(detail)
+                continue
+
             if step.type == "click":
                 if step.x is None or step.y is None:
                     raise ValueError(f"Batch step #{idx} (click) requires x and y.")
@@ -74,14 +103,29 @@ def execute_batch_steps(
                 try:
                     if on_click:
                         on_click(abs_x, abs_y)
-                    win_input.click(
-                        abs_x,
-                        abs_y,
-                        button=step.button,
-                        clicks=step.clicks,
-                        hold_ms=hold_ms,
-                        abort_check=lambda: safety.assert_not_aborted(),
-                    )
+                    if step.hold_keys and hasattr(win_input, "hold_keys"):
+                        with win_input.hold_keys(
+                            step.hold_keys,
+                            use_scancode=step.use_scancode,
+                            abort_check=lambda: safety.assert_not_aborted(),
+                        ):
+                            win_input.click(
+                                abs_x,
+                                abs_y,
+                                button=step.button,
+                                clicks=step.clicks,
+                                hold_ms=hold_ms,
+                                abort_check=lambda: safety.assert_not_aborted(),
+                            )
+                    else:
+                        win_input.click(
+                            abs_x,
+                            abs_y,
+                            button=step.button,
+                            clicks=step.clicks,
+                            hold_ms=hold_ms,
+                            abort_check=lambda: safety.assert_not_aborted(),
+                        )
                 finally:
                     safety.mark_action_end((abs_x, abs_y))
                 safety.record_log(category="mouse", action="click", details=detail, monitor_id=mon_id)
@@ -175,11 +219,13 @@ def execute_batch_steps(
                     privacy_check(None, "hotkey")
                 safety.mark_action_start()
                 try:
-                    win_input.hotkey(
-                        step.keys,
-                        hold_ms=hold_ms,
-                        abort_check=lambda: safety.assert_not_aborted(),
-                    )
+                    hk_kwargs: dict[str, Any] = {
+                        "hold_ms": hold_ms,
+                        "abort_check": lambda: safety.assert_not_aborted(),
+                    }
+                    if step.use_scancode:
+                        hk_kwargs["use_scancode"] = True
+                    win_input.hotkey(step.keys, **hk_kwargs)
                 finally:
                     safety.mark_action_end(None)
                 safety.record_log(category="keyboard", action="hotkey", details=detail)

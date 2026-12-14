@@ -47,9 +47,10 @@ from app.capture import (
     get_virtual_desktop_bounds,
     monitor_to_virtual,
 )
+from app.game_profiles import GameProfileStore
 from app.input_win32 import InputAbortedError, Win32InputController
 from app.macros import MacroStore
-from app.models import BatchStep, MacroSaveRequest
+from app.models import BatchStep, GameProfile, MacroSaveRequest
 from app.overlay import VisualOverlay
 from app.rules_store import RulesStore
 from app.safety import ControlPausedError, SafetyController
@@ -153,6 +154,20 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "quality": {"type": "integer", "minimum": 25, "maximum": 95, "default": 80},
                     "max_width": {"type": "integer", "minimum": 320, "maximum": 3840, "default": 1280},
                     "turbo": {"type": "boolean", "description": "Optional low-latency Turbo override (768px, q=55). Defaults to panel Turbo Mode toggle."},
+                    "frames": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4,
+                        "default": 1,
+                        "description": "Set frames=2..4 to stitch a Motion Strip (shows motion & velocity in 1 image!).",
+                    },
+                    "frame_interval_ms": {
+                        "type": "integer",
+                        "minimum": 50,
+                        "maximum": 1000,
+                        "default": 200,
+                        "description": "Delay between frames when frames >= 2 (Motion Strip mode).",
+                    },
                     "region": {
                         "type": "object",
                         "description": "Optional zoom crop in monitor-local physical pixels (saves tokens & increases clarity).",
@@ -216,10 +231,13 @@ def _build_tool_definitions() -> list[types.Tool]:
                             "type": "object",
                             "required": ["type"],
                             "properties": {
-                                "type": {"type": "string", "enum": ["move", "click", "drag", "scroll", "type", "hotkey", "wait"]},
+                                "type": {"type": "string", "enum": ["move", "click", "drag", "scroll", "type", "hotkey", "wait", "look"]},
                                 "monitor_id": {"type": "integer", "minimum": 1},
                                 "x": {"type": "integer", "minimum": 0},
                                 "y": {"type": "integer", "minimum": 0},
+                                "dx": {"type": "integer", "minimum": -4000, "maximum": 4000},
+                                "dy": {"type": "integer", "minimum": -4000, "maximum": 4000},
+                                "steps": {"type": "integer", "minimum": 1, "maximum": 80},
                                 "start_x": {"type": "integer", "minimum": 0},
                                 "start_y": {"type": "integer", "minimum": 0},
                                 "end_x": {"type": "integer", "minimum": 0},
@@ -234,6 +252,8 @@ def _build_tool_definitions() -> list[types.Tool]:
                                 "interval_ms": {"type": "integer", "minimum": 0, "maximum": 200},
                                 "press_enter": {"type": "boolean"},
                                 "keys": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 6},
+                                "hold_keys": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+                                "use_scancode": {"type": "boolean"},
                                 "wait_ms": {"type": "integer", "minimum": 10, "maximum": 5000},
                             },
                             "additionalProperties": False,
@@ -436,6 +456,90 @@ def _build_tool_definitions() -> list[types.Tool]:
             },
         ),
         types.Tool(
+            name="mouse_look",
+            title="3D Camera Relative Look (+ Hold Keys Combo)",
+            description=(
+                "Send smooth RELATIVE Win32 mouse movement (dx, dy) for 3D camera rotation in games "
+                "(Minecraft, FPS, TPS). Optionally hold keys simultaneously (e.g. hold_keys=['z', 'shift']) "
+                "and return the updated post-turn screenshot in the same call."
+            ),
+            inputSchema={
+                "type": "object",
+                "required": ["dx", "dy"],
+                "properties": {
+                    "dx": {"type": "integer", "minimum": -4000, "maximum": 4000, "description": "Horizontal delta (+right, -left)."},
+                    "dy": {"type": "integer", "minimum": -4000, "maximum": 4000, "description": "Vertical delta (+down, -up)."},
+                    "steps": {"type": "integer", "minimum": 1, "maximum": 80, "default": 12},
+                    "duration_ms": {"type": "integer", "minimum": 10, "maximum": 2000, "default": 140},
+                    "hold_keys": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+                    "use_scancode": {"type": "boolean", "default": False},
+                    "monitor_id": {"type": "integer", "minimum": 1, "default": 1},
+                    "return_screenshot": {"type": "boolean", "default": False},
+                    "settle_ms": {"type": "integer", "minimum": 40, "maximum": 2000, "default": 150},
+                    "grid": {"type": "boolean", "default": True},
+                    "turbo": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="watch_and_trigger",
+            title="30 FPS Zero-Token Local Reflex Watcher",
+            description=(
+                "Monitor a screen sub-region locally at ~30 FPS (0 LLM tokens!) for visual 'change', "
+                "'color_match', or 'color_absent' and immediately fire mouse/keyboard actions in ~30ms "
+                "(ideal for Minecraft fishing splash, Accept Match buttons, or HUD alerts)."
+            ),
+            inputSchema={
+                "type": "object",
+                "required": ["region", "actions"],
+                "properties": {
+                    "monitor_id": {"type": "integer", "minimum": 1, "default": 1},
+                    "region": {
+                        "type": "object",
+                        "required": ["x", "y", "width", "height"],
+                        "properties": {
+                            "x": {"type": "integer", "minimum": 0},
+                            "y": {"type": "integer", "minimum": 0},
+                            "width": {"type": "integer", "minimum": 16},
+                            "height": {"type": "integer", "minimum": 16},
+                        },
+                        "additionalProperties": False,
+                    },
+                    "condition": {"type": "string", "enum": ["change", "color_match", "color_absent"], "default": "change"},
+                    "threshold": {"type": "number", "minimum": 0.5, "maximum": 100.0, "default": 4.0},
+                    "target_rgb": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "minItems": 3, "maxItems": 3},
+                    "color_tolerance": {"type": "integer", "minimum": 5, "maximum": 150, "default": 35},
+                    "timeout_s": {"type": "number", "minimum": 0.5, "maximum": 30.0, "default": 10.0},
+                    "poll_ms": {"type": "integer", "minimum": 20, "maximum": 500, "default": 33},
+                    "actions": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "object"}},
+                    "return_screenshot": {"type": "boolean", "default": False},
+                    "turbo": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="game_profile",
+            title="Game Profiles (Auto-Detect Keybinds & UI Coords)",
+            description=(
+                "Auto-detect or manage per-game profiles (AZERTY keybinds, ScanCode mode, known UI coordinates, "
+                "tips — includes built-in Minecraft Java AZERTY, FPS/TPS AZERTY, and Steam profiles)."
+            ),
+            inputSchema={
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {"type": "string", "enum": ["detect", "list", "get", "save", "delete"]},
+                    "monitor_id": {"type": "integer", "minimum": 1},
+                    "name": {"type": "string", "maxLength": 64},
+                    "process_name": {"type": "string", "maxLength": 120},
+                    "profile": {"type": "object", "description": "GameProfile object when action='save'."},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
             name="mouse_click",
             title="Click or Hold Mouse Button",
             description=(
@@ -532,6 +636,7 @@ def _build_tool_definitions() -> list[types.Tool]:
                         "maxItems": 6,
                     },
                     "hold_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 20},
+                    "use_scancode": {"type": "boolean", "default": False, "description": "Send raw hardware ScanCode (KEYEVENTF_SCANCODE) for DirectInput/Unreal/Unity games."},
                     "monitor_id": {"type": "integer", "minimum": 1, "description": "Monitor ID used when return_screenshot=true."},
                     "return_screenshot": {"type": "boolean", "default": False, "description": "TURBO: Smart-settle and return updated screenshot in the same call."},
                     "settle_ms": {"type": "integer", "minimum": 40, "maximum": 2000, "default": 200},
@@ -652,6 +757,7 @@ class PCControlBridgeMCP:
         safety_controller: SafetyController | None = None,
         macro_store: MacroStore | None = None,
         rules_store: RulesStore | None = None,
+        game_profile_store: GameProfileStore | None = None,
         overlay_controller: VisualOverlay | None = None,
         app_html_path: Path | None = None,
         enable_background_watchers: bool = True,
@@ -667,6 +773,7 @@ class PCControlBridgeMCP:
         self.macros = macro_store or MacroStore()
         default_agents_md = (_PLUGIN_DIR / "rules" / "AGENTS.md") if (_PLUGIN_DIR / "plugin.json").exists() else None
         self.rules = rules_store or RulesStore(agents_md_path=default_agents_md)
+        self.game_profiles = game_profile_store or GameProfileStore()
         self.overlay = overlay_controller or VisualOverlay(allow_win32_window=enable_background_watchers)
         self.app_html_path = app_html_path or _default_app_html_path()
         self.selected_monitor_id: int = 1
@@ -896,6 +1003,8 @@ class PCControlBridgeMCP:
             req_max_width = int(args.get("max_width", 1280))
             quality = min(req_quality, TURBO_QUALITY) if use_turbo else req_quality
             max_width = min(req_max_width, TURBO_MAX_WIDTH) if use_turbo else req_max_width
+            frames = int(args.get("frames", 1))
+            frame_interval_ms = int(args.get("frame_interval_ms", 200))
             region_arg = args.get("region")
             region: tuple[int, int, int, int] | None = None
             if isinstance(region_arg, dict):
@@ -904,6 +1013,43 @@ class PCControlBridgeMCP:
                     int(region_arg["y"]),
                     int(region_arg["width"]),
                     int(region_arg["height"]),
+                )
+
+            if frames >= 2:
+                try:
+                    await asyncio.to_thread(self._check_privacy_shield_monitor, monitor_id, "motion_strip")
+                    raw_bytes, mime_type, mon, timestamps = await asyncio.to_thread(
+                        self.capture.capture_motion_strip_bytes,
+                        monitor_id=monitor_id,
+                        frames=frames,
+                        interval_ms=frame_interval_ms,
+                        quality=min(quality, 65),
+                        max_width=max(max_width, 960),
+                        grid=grid,
+                        region=region,
+                    )
+                except ControlPausedError as exc:
+                    return self._error_result(f"PRIVACY SHIELD: {exc}")
+                except (KeyError, ValueError, RuntimeError) as exc:
+                    return self._error_result(str(exc))
+
+                b64 = base64.b64encode(raw_bytes).decode("ascii")
+                note = (
+                    f"Captured {len(timestamps)}-frame Motion Strip on Monitor #{mon.id} "
+                    f"(timestamps: {timestamps}ms, native {mon.width}x{mon.height})."
+                )
+                return types.CallToolResult(
+                    content=[
+                        types.ImageContent(type="image", data=b64, mimeType=mime_type),
+                        types.TextContent(type="text", text=note),
+                    ],
+                    structuredContent={
+                        "monitor_id": mon.id,
+                        "motion_strip": True,
+                        "frames": len(timestamps),
+                        "timestamps_ms": timestamps,
+                    },
+                    isError=False,
                 )
 
             def _grab() -> tuple[bytes, str, Any, bool]:
@@ -1394,6 +1540,181 @@ class PCControlBridgeMCP:
                 isError=False,
             )
 
+        if name == "mouse_look":
+            monitor_id = int(args.get("monitor_id", self.selected_monitor_id))
+            dx, dy = int(args["dx"]), int(args["dy"])
+            steps = int(args.get("steps", 12))
+            duration_ms = int(args.get("duration_ms", 140))
+            hold_keys = [str(k) for k in args["hold_keys"]] if args.get("hold_keys") else None
+            use_scancode = bool(args.get("use_scancode", False))
+            details = f"Look ({dx:+d}, {dy:+d}) in {duration_ms}ms on monitor {monitor_id}"
+            if hold_keys:
+                details += f" while holding [{'+'.join(hold_keys)}]"
+
+            before_img = (
+                await asyncio.to_thread(self._safe_grab_before_pil, monitor_id)
+                if bool(args.get("return_screenshot", False))
+                else None
+            )
+
+            def _exec_look() -> None:
+                with self.safety.input_lock:
+                    self.safety.assert_allowed("mouse", "look", details, monitor_id=monitor_id)
+                    self._check_privacy_shield_input(monitor_id, "look")
+                    self.safety.mark_action_start()
+                    try:
+                        with self.win_input.hold_keys(
+                            hold_keys,
+                            use_scancode=use_scancode,
+                            abort_check=lambda: self.safety.assert_not_aborted(),
+                        ):
+                            self.win_input.mouse_look(
+                                dx,
+                                dy,
+                                steps=steps,
+                                duration_ms=duration_ms,
+                                abort_check=lambda: self.safety.assert_not_aborted(),
+                            )
+                    finally:
+                        self.safety.mark_action_end(None)
+                    self.safety.record_log(category="mouse", action="look", details=details, monitor_id=monitor_id)
+
+            try:
+                await asyncio.to_thread(_exec_look)
+            except (ControlPausedError, InputAbortedError) as exc:
+                return self._error_result(f"PAUSED: {exc}")
+            except ValueError as exc:
+                return self._error_result(str(exc))
+
+            return await self._attach_post_action_screenshot(
+                details,
+                {"ok": True, "action": "look", "dx": dx, "dy": dy, "details": details, "monitor_id": monitor_id},
+                monitor_id=monitor_id,
+                args=args,
+                before_img=before_img,
+            )
+
+        if name == "watch_and_trigger":
+            monitor_id = int(args.get("monitor_id", self.selected_monitor_id))
+            reg_arg = args["region"]
+            region = (int(reg_arg["x"]), int(reg_arg["y"]), int(reg_arg["width"]), int(reg_arg["height"]))
+            condition = str(args.get("condition", "change"))
+            threshold = float(args.get("threshold", 4.0))
+            rgb_arg = args.get("target_rgb")
+            target_rgb = (int(rgb_arg[0]), int(rgb_arg[1]), int(rgb_arg[2])) if rgb_arg else None
+            color_tolerance = int(args.get("color_tolerance", 35))
+            timeout_s = float(args.get("timeout_s", 10.0))
+            poll_ms = int(args.get("poll_ms", 33))
+
+            try:
+                parsed_actions = [BatchStep.model_validate(s) for s in args["actions"]]
+                self.safety.assert_allowed("system", "watch_trigger", f"Watch ({condition}) on monitor {monitor_id}", monitor_id=monitor_id)
+                await asyncio.to_thread(self._check_privacy_shield_monitor, monitor_id, "watch_trigger")
+                triggered, elapsed_ms, metric = await asyncio.to_thread(
+                    self.capture.watch_region_condition,
+                    monitor_id,
+                    region,
+                    condition=condition,
+                    threshold=threshold,
+                    target_rgb=target_rgb,
+                    color_tolerance=color_tolerance,
+                    timeout_s=timeout_s,
+                    poll_ms=poll_ms,
+                    abort_check=lambda: self.safety.assert_not_aborted(),
+                )
+                executed_details: list[str] = []
+                if triggered:
+                    executed_details = await asyncio.to_thread(
+                        execute_batch_steps,
+                        steps=parsed_actions,
+                        default_monitor_id=monitor_id,
+                        capture=self.capture,
+                        win_input=self.win_input,
+                        safety=self.safety,
+                        on_click=self.overlay.notify_click,
+                        privacy_check=self._check_privacy_shield_input,
+                    )
+            except (ControlPausedError, InputAbortedError) as exc:
+                return self._error_result(f"PAUSED: {exc}")
+            except (KeyError, ValueError, RuntimeError) as exc:
+                return self._error_result(str(exc))
+
+            summary = (
+                f"Reflex TRIGGERED ({condition}, metric={metric}) after {elapsed_ms}ms -> executed {len(executed_details)} step(s): "
+                + " -> ".join(executed_details)
+                if triggered
+                else f"Watch timed out after {elapsed_ms}ms without triggering ({condition}, last metric={metric})."
+            )
+            return await self._attach_post_action_screenshot(
+                summary,
+                {
+                    "ok": True,
+                    "triggered": triggered,
+                    "elapsed_ms": elapsed_ms,
+                    "metric": metric,
+                    "executed": len(executed_details),
+                    "details": executed_details,
+                },
+                monitor_id=monitor_id,
+                args=args,
+                before_img=None,
+            )
+
+        if name == "game_profile":
+            op = str(args.get("action", "detect")).strip().lower()
+            if op == "list":
+                data = {"profiles": [p.model_dump() for p in self.game_profiles.list_profiles()]}
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=json.dumps(data, indent=2))],
+                    structuredContent=data,
+                    isError=False,
+                )
+            if op == "get":
+                try:
+                    prof = self.game_profiles.get_profile(str(args.get("name", "")))
+                except KeyError as exc:
+                    return self._error_result(str(exc))
+                data = {"profile": prof.model_dump()}
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=json.dumps(data, indent=2))],
+                    structuredContent=data,
+                    isError=False,
+                )
+            if op == "detect":
+                mon_id = int(args["monitor_id"]) if args.get("monitor_id") else self.selected_monitor_id
+                proc_name = args.get("process_name")
+                monitors = await asyncio.to_thread(self.capture.list_monitors)
+                wins = await asyncio.to_thread(list_windows, monitors)
+                detected = self.game_profiles.detect_profile(wins, monitor_id=mon_id, process_name=proc_name)
+                data = {"detected": detected.model_dump() if detected else None, "monitor_id": mon_id}
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=json.dumps(data, indent=2))],
+                    structuredContent=data,
+                    isError=False,
+                )
+            if op == "save":
+                try:
+                    prof_obj = GameProfile.model_validate(args.get("profile") or {})
+                    saved = self.game_profiles.save_profile(prof_obj)
+                except Exception as exc:
+                    return self._error_result(str(exc))
+                data = {"ok": True, "profile": saved.model_dump()}
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=f"Saved game profile '{saved.name}'")],
+                    structuredContent=data,
+                    isError=False,
+                )
+            if op == "delete":
+                target_name = str(args.get("name", ""))
+                if not self.game_profiles.delete_profile(target_name):
+                    return self._error_result(f"Custom game profile '{target_name}' not found.")
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text=f"Deleted custom game profile '{target_name}'")],
+                    structuredContent={"ok": True, "deleted": target_name},
+                    isError=False,
+                )
+            return self._error_result(f"Unsupported game_profile action: {op!r}")
+
         if name == "mouse_click":
             monitor_id = int(args.get("monitor_id", 1))
             x, y = int(args["x"]), int(args["y"])
@@ -1580,6 +1901,7 @@ class PCControlBridgeMCP:
         if name == "keyboard_hotkey":
             keys = [str(k) for k in args["keys"]]
             hold_ms = int(args.get("hold_ms", 20))
+            use_scancode = bool(args.get("use_scancode", False))
             combo = "+".join(keys)
             hold_str = f" (hold={hold_ms}ms)" if hold_ms != 20 else ""
             details = f"Hotkey [{combo}]{hold_str}"
@@ -1590,14 +1912,18 @@ class PCControlBridgeMCP:
                     self._check_privacy_shield_input(None, "hotkey")
                     self.safety.mark_action_start()
                     try:
-                        self.win_input.hotkey(
-                            keys,
-                            hold_ms=hold_ms,
-                            abort_check=lambda: self.safety.assert_not_aborted(),
-                        )
+                        hk_kwargs: dict[str, Any] = {
+                            "hold_ms": hold_ms,
+                            "abort_check": lambda: self.safety.assert_not_aborted(),
+                        }
+                        if use_scancode:
+                            hk_kwargs["use_scancode"] = True
+                        self.win_input.hotkey(keys, **hk_kwargs)
                     finally:
                         self.safety.mark_action_end(None)
-                    self.macros.record_step(BatchStep(type="hotkey", keys=list(keys), hold_ms=hold_ms))
+                    self.macros.record_step(
+                        BatchStep(type="hotkey", keys=list(keys), hold_ms=hold_ms, use_scancode=use_scancode)
+                    )
                     self.safety.record_log(category="keyboard", action="hotkey", details=details)
 
             hk_mon = int(args.get("monitor_id", self.selected_monitor_id))

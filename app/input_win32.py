@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import struct
 import sys
 import time
-from typing import Callable
+from typing import Callable, Iterator
 
 # Architecture-safe pointer integer for INPUT union alignment (x64: sizeof(INPUT) == 40)
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
@@ -34,6 +35,7 @@ WHEEL_DELTA = 120
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
+KEYEVENTF_SCANCODE = 0x0008
 MAPVK_VK_TO_VSC = 0
 
 SM_XVIRTUALSCREEN = 76
@@ -304,16 +306,35 @@ class Win32InputController:
             ),
         )
 
-    def _make_vk_event(self, vk: int, key_up: bool = False) -> INPUT:
+    def _make_mouse_relative(self, dx: int, dy: int) -> INPUT:
+        """Build a pure relative MOUSEEVENTF_MOVE packet for 3D camera rotation (FPS/Minecraft)."""
+        return INPUT(
+            type=INPUT_MOUSE,
+            mi=MOUSEINPUT(
+                dx=int(dx),
+                dy=int(dy),
+                mouseData=0,
+                dwFlags=MOUSEEVENTF_MOVE,
+                time=0,
+                dwExtraInfo=0,
+            ),
+        )
+
+    def _make_vk_event(self, vk: int, key_up: bool = False, *, use_scancode: bool = False) -> INPUT:
         scan = int(self._user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)) if self._user32 else 0
         flags = 0
         if vk in EXTENDED_VKS:
             flags |= KEYEVENTF_EXTENDEDKEY
+        if use_scancode and scan > 0:
+            flags |= KEYEVENTF_SCANCODE
+            out_vk = 0
+        else:
+            out_vk = vk
         if key_up:
             flags |= KEYEVENTF_KEYUP
         return INPUT(
             type=INPUT_KEYBOARD,
-            ki=KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0),
+            ki=KEYBDINPUT(wVk=out_vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0),
         )
 
     def _make_unicode_events(self, char: str) -> list[INPUT]:
@@ -361,6 +382,71 @@ class Win32InputController:
     def move(self, abs_x: int, abs_y: int) -> None:
         """Move cursor to exact virtual-desktop physical pixel coordinates."""
         self._send_inputs([self._make_mouse_move(abs_x, abs_y)])
+
+    def mouse_look(
+        self,
+        dx: int,
+        dy: int,
+        *,
+        steps: int = 12,
+        duration_ms: int = 140,
+        abort_check: Callable[[], None] | None = None,
+    ) -> None:
+        """Send smooth relative mouse movement for 3D camera rotation (Minecraft, FPS, TPS).
+
+        Distributes (dx, dy) evenly across `steps` with exact integer accumulation so total
+        displacement equals (dx, dy) with zero rounding loss.
+        """
+        if dx == 0 and dy == 0:
+            return
+        n_steps = max(1, min(80, int(steps)))
+        step_sleep = max(0.0, (duration_ms / 1000.0) / n_steps) if n_steps > 1 else 0.0
+
+        sent_x = 0
+        sent_y = 0
+        for i in range(1, n_steps + 1):
+            if abort_check is not None:
+                abort_check()
+            target_x = round(dx * (i / n_steps))
+            target_y = round(dy * (i / n_steps))
+            inc_x = target_x - sent_x
+            inc_y = target_y - sent_y
+            sent_x = target_x
+            sent_y = target_y
+            if inc_x != 0 or inc_y != 0:
+                self._send_inputs([self._make_mouse_relative(inc_x, inc_y)])
+            if step_sleep > 0 and i < n_steps:
+                self._sleep_with_abort(step_sleep, abort_check=abort_check)
+
+    @contextmanager
+    def hold_keys(
+        self,
+        keys: list[str] | None,
+        *,
+        use_scancode: bool = False,
+        abort_check: Callable[[], None] | None = None,
+    ) -> Iterator[None]:
+        """Hold keys down while executing a nested action (e.g. sprint while looking or clicking)."""
+        if not keys:
+            yield
+            return
+        vks = [resolve_vk(k) for k in keys]
+        pressed: list[int] = []
+        try:
+            for vk in vks:
+                if abort_check is not None:
+                    abort_check()
+                self._send_inputs([self._make_vk_event(vk, key_up=False, use_scancode=use_scancode)])
+                pressed.append(vk)
+                time.sleep(0.01)
+            yield
+        finally:
+            for vk in reversed(pressed):
+                try:
+                    self._send_inputs([self._make_vk_event(vk, key_up=True, use_scancode=use_scancode)])
+                    time.sleep(0.008)
+                except OSError:
+                    pass
 
     def click(
         self,
@@ -487,6 +573,7 @@ class Win32InputController:
         self,
         keys: list[str],
         hold_ms: int = 20,
+        use_scancode: bool = False,
         abort_check: Callable[[], None] | None = None,
     ) -> None:
         """Press and hold a combination of keys for hold_ms, always releasing all keys in reverse order."""
@@ -500,14 +587,14 @@ class Win32InputController:
             for vk in vks:
                 if abort_check is not None:
                     abort_check()
-                self._send_inputs([self._make_vk_event(vk, key_up=False)])
+                self._send_inputs([self._make_vk_event(vk, key_up=False, use_scancode=use_scancode)])
                 pressed.append(vk)
                 time.sleep(0.012)
             self._sleep_with_abort(hold_s, abort_check=abort_check)
         finally:
             for vk in reversed(pressed):
                 try:
-                    self._send_inputs([self._make_vk_event(vk, key_up=True)])
+                    self._send_inputs([self._make_vk_event(vk, key_up=True, use_scancode=use_scancode)])
                     time.sleep(0.008)
                 except OSError:
                     pass

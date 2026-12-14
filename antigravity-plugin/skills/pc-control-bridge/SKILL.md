@@ -30,6 +30,11 @@ Use the `pc-control-bridge_pc_control_bridge` MCP server tools to inspect and sa
    - **Dual-Agent Turbo Pilot (`Flash` subagent)**: For multi-step desktop/game UI loops, delegate the rapid eye-hand execution to the bundled **`pc-turbo-pilot`** subagent using `invoke_subagent(TypeName="pc-turbo-pilot", Model="flash", ...)` while you plan or work in parallel.
    - **Windows UI Automation & OCR**: Call `inspect_ui_tree` / `click_ui_element` or `find_text_on_screen` directly when targeting a single known element or phrase.
    - **Screenshots & Zoom Crops**: Call `take_screenshot(monitor_id=<id>, grid=True, turbo=True)` for fast visual inspection, or pass `region={"x": ..., "y": ..., "width": ..., "height": ...}` for a crisp zoomed crop.
+   - **3D Gaming & Reflex Tools**:
+     - Call `game_profile(action="detect", monitor_id=<id>)` to load built-in or saved AZERTY keybinds, ScanCode settings, and menu coordinates (includes `minecraft-java-azerty`, `fps-tps-azerty`, `steam-client`).
+     - Use `mouse_look(dx, dy, hold_keys=[...], return_screenshot=True)` (or `type: "look"` in `batch_actions`) for smooth relative 3D camera rotation + simultaneous movement/actions; pass `use_scancode=True` for DirectInput/Unreal/Unity titles.
+     - Pass `frames=3, frame_interval_ms=200` to `take_screenshot` to get a **Motion Strip** (3 timestamped frames stitched in 1 image to perceive movement/direction).
+     - Use `watch_and_trigger(monitor_id=<id>, region={...}, condition="change"|"color_match"|"color_absent", actions=[...])` for local **30 FPS zero-token reflexes** (~30ms reaction time).
    - **Wait for Change**: Call `wait_for_screen_change(monitor_id=<id>, timeout_s=6)` after launching a slow app instead of polling multiple screenshots.
 
 4. **Window Management, Browser Workspace, App Launching, Macros & Batches**

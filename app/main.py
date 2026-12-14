@@ -26,6 +26,7 @@ from app.capture import (
     monitor_to_virtual,
 )
 from app.config import Settings, load_settings
+from app.game_profiles import GameProfileStore
 from app.input_win32 import InputAbortedError, Win32InputController
 from app.macros import MacroStore
 from app.models import (
@@ -41,6 +42,8 @@ from app.models import (
     ClipboardResponse,
     FastObserveRequest,
     FastObserveResponse,
+    GameProfile,
+    GameProfilesResponse,
     KeyboardHotkeyRequest,
     KeyboardTypeRequest,
     LaunchAppRequest,
@@ -53,6 +56,7 @@ from app.models import (
     MonitorsResponse,
     MouseClickRequest,
     MouseDragRequest,
+    MouseLookRequest,
     MouseMoveRequest,
     MouseScrollRequest,
     OcrRequest,
@@ -68,6 +72,8 @@ from app.models import (
     VddToggleRequest,
     WaitChangeRequest,
     WaitChangeResponse,
+    WatchTriggerRequest,
+    WatchTriggerResponse,
     WindowFocusRequest,
     WindowMoveRequest,
     WindowsResponse,
@@ -162,6 +168,7 @@ def create_app(
     safety_controller: SafetyController | None = None,
     macro_store: MacroStore | None = None,
     rules_store: RulesStore | None = None,
+    game_profile_store: GameProfileStore | None = None,
     overlay_controller: VisualOverlay | None = None,
     enable_background_watchers: bool = True,
     max_mjpeg_streams: int = 4,
@@ -180,6 +187,7 @@ def create_app(
     )
     macros = macro_store or MacroStore()
     rules = rules_store or RulesStore()
+    game_profiles = game_profile_store or GameProfileStore()
     overlay = overlay_controller or VisualOverlay(allow_win32_window=enable_background_watchers)
     login_limiter = LoginRateLimiter(max_failures=8, window_seconds=60.0)
     stream_guard = ConcurrencyGuard(max_slots=max_mjpeg_streams)
@@ -272,6 +280,7 @@ def create_app(
     app.state.safety = safety
     app.state.macros = macros
     app.state.rules = rules
+    app.state.game_profiles = game_profiles
     app.state.overlay = overlay
     app.state.login_limiter = login_limiter
     app.state.stream_guard = stream_guard
@@ -608,6 +617,43 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
 
         return ActionResponse(action="move", details=details, monitor_id=req.monitor_id)
+
+    @app.post("/api/mouse/look", response_model=ActionResponse, tags=["Mouse"], dependencies=[Depends(require_auth)])
+    async def mouse_look_endpoint(req: MouseLookRequest):
+        """Send smooth relative mouse movement for 3D camera rotation (Minecraft/FPS), optionally holding keys."""
+        details = f"Look ({req.dx:+d}, {req.dy:+d}) in {req.duration_ms}ms on monitor {req.monitor_id}"
+        if req.hold_keys:
+            details += f" while holding [{'+'.join(req.hold_keys)}]"
+
+        def _exec() -> None:
+            with safety.input_lock:
+                safety.assert_allowed("mouse", "look", details, monitor_id=req.monitor_id)
+                _check_privacy_shield_input(req.monitor_id, "look")
+                safety.mark_action_start()
+                try:
+                    with win_input.hold_keys(
+                        req.hold_keys,
+                        use_scancode=req.use_scancode,
+                        abort_check=lambda: safety.assert_not_aborted(),
+                    ):
+                        win_input.mouse_look(
+                            req.dx,
+                            req.dy,
+                            steps=req.steps,
+                            duration_ms=req.duration_ms,
+                            abort_check=lambda: safety.assert_not_aborted(),
+                        )
+                finally:
+                    safety.mark_action_end(None)
+                safety.record_log(category="mouse", action="look", details=details, monitor_id=req.monitor_id)
+
+        try:
+            await asyncio.to_thread(_exec)
+        except (ControlPausedError, InputAbortedError) as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ActionResponse(action="look", details=details, monitor_id=req.monitor_id)
 
     @app.post("/api/mouse/click", response_model=ActionResponse, tags=["Mouse"], dependencies=[Depends(require_auth)])
     async def mouse_click(req: MouseClickRequest):
@@ -1151,6 +1197,80 @@ def create_app(
         restored, synced = rules.reset_defaults()
         safety.record_log(category="safety", action="rules_reset", details=f"Reset {len(restored)} default agent rules")
         return AgentRulesResponse(rules=restored, agents_md_synced=synced)
+
+    # ── Gaming Reflex Watcher & Game Profiles ───────────────────────────────
+
+    @app.post("/api/screen/watch-trigger", response_model=WatchTriggerResponse, tags=["Automation"], dependencies=[Depends(require_auth)])
+    async def watch_and_trigger_endpoint(req: WatchTriggerRequest):
+        """Local 30 FPS zero-token reflex loop: watches a screen region and fires actions immediately on trigger."""
+        region = (req.crop_x, req.crop_y, req.crop_w, req.crop_h)
+        try:
+            safety.assert_allowed("system", "watch_trigger", f"Watch ({req.condition}) on monitor {req.monitor_id}", monitor_id=req.monitor_id)
+            await asyncio.to_thread(_check_privacy_shield_monitor, req.monitor_id, "watch_trigger")
+            triggered, elapsed_ms, metric = await asyncio.to_thread(
+                capture.watch_region_condition,
+                req.monitor_id,
+                region,
+                condition=req.condition,
+                threshold=req.threshold,
+                target_rgb=req.target_rgb,
+                color_tolerance=req.color_tolerance,
+                timeout_s=req.timeout_s,
+                poll_ms=req.poll_ms,
+                abort_check=lambda: safety.assert_not_aborted(),
+            )
+            details: list[str] = []
+            if triggered:
+                details = await asyncio.to_thread(
+                    execute_batch_steps,
+                    steps=req.actions,
+                    default_monitor_id=req.monitor_id,
+                    capture=capture,
+                    win_input=win_input,
+                    safety=safety,
+                    on_click=overlay.notify_click,
+                    privacy_check=_check_privacy_shield_input,
+                )
+        except (ControlPausedError, InputAbortedError) as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+        return WatchTriggerResponse(
+            triggered=triggered,
+            elapsed_ms=elapsed_ms,
+            metric=metric,
+            executed=len(details),
+            details=details,
+        )
+
+    @app.get("/api/game-profiles", response_model=GameProfilesResponse, tags=["Automation"], dependencies=[Depends(require_auth)])
+    async def list_game_profiles(monitor_id: int | None = Query(None, ge=1)):
+        """List saved & built-in game profiles and optionally auto-detect the active game."""
+        monitors = await asyncio.to_thread(capture.list_monitors)
+        wins = await asyncio.to_thread(list_windows, monitors)
+        detected = game_profiles.detect_profile(wins, monitor_id=monitor_id)
+        return GameProfilesResponse(profiles=game_profiles.list_profiles(), detected=detected)
+
+    @app.post("/api/game-profiles", response_model=GameProfile, tags=["Automation"], dependencies=[Depends(require_auth)])
+    async def save_game_profile(profile: GameProfile):
+        """Save or update a custom game profile (keybinds, UI coordinates, scancode flag)."""
+        try:
+            saved = game_profiles.save_profile(profile)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return saved
+
+    @app.delete("/api/game-profiles/{name}", tags=["Automation"], dependencies=[Depends(require_auth)])
+    async def delete_game_profile(name: str):
+        """Delete a custom game profile by name."""
+        if not game_profiles.delete_profile(name):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Custom profile '{name}' not found.")
+        return {"ok": True, "deleted": name}
 
     @app.get("/api/windows", response_model=WindowsResponse, tags=["Windows"], dependencies=[Depends(require_auth)])
     async def get_windows():

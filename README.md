@@ -82,7 +82,8 @@ Want **zero browser overhead** and direct native control inside **Google Antigra
 - **Native MCP Tools (v1.0.0)**:
   - **3x–10x Turbo & Token Savers**: **⚡ Turbo Mode** (`768px / q=55` low-latency captures + optional **Auto Diff-Crop**), fused **`return_screenshot=True`** with smart-settle on `batch_actions`/`mouse_click`/`keyboard_hotkey`/`click_ui_element` (cuts LLM round-trips in half!), parallel **`fast_observe`** (Windows UIA + offline WinRT OCR in 2 concurrent local threads), bundled **`pc-turbo-pilot` (`flash`) subagent**, zoomed crop screenshots, and saved zero-token **Macros**.
   - **Display & Window Control**: `list_monitors`, `list_windows`, `focus_window`, `move_window_to_monitor`, and `launch_app_on_monitor` (launches apps / `https://` / `steam://` URLs straight onto your Virtual Display).
-  - **Precision Input & Safety**: `mouse_move/click/drag/scroll`, `keyboard_type` (Unicode/AZERTY), `keyboard_hotkey` (with `hold_ms`), opt-in `clipboard_get`/`clipboard_set`, `safety_status`, and `safety_pause`.
+  - **3D Gaming & Zero-Token Reflexes**: Smooth relative 3D camera control (**`mouse_look`** with simultaneous **`hold_keys`** combos), raw hardware **ScanCode** (`KEYEVENTF_SCANCODE`) support for DirectInput/Unreal/Unity games, **Motion Strip** (`take_screenshot(..., frames=3)` stitching 3 frames into 1 image to perceive motion), **30 FPS local `watch_and_trigger`** reflex watcher (~30 ms reaction, 0 tokens), and auto-detected **Game Profiles** (built-in **Minecraft Java AZERTY**, FPS/TPS AZERTY, Steam + custom profiles).
+  - **Precision Input & Safety**: `mouse_move/click/drag/scroll`, `keyboard_type` (Unicode/AZERTY), `keyboard_hotkey` (with `hold_ms` & `use_scancode`), opt-in `clipboard_get`/`clipboard_set`, `safety_status`, and `safety_pause`.
 - **Interactive Side-Pane MCP App**: live monitor preview, coordinate grid, mini Virtual Display Control, Quick App Launcher + Window mover, Macro Recorder, **Monitor Lock**, **Privacy Shield** (blocks password managers from AI capture/input), **Click-Through Visual Overlay** (monitor border + click ripples), live action log with **Markdown/JSON audit export**, and your prominent **Kill Switch** button.
 - **Human-Only Unlock (`visibility: ["app"]`)**: `app_resume_control`, `app_update_safety_config`, `app_toggle_vdd`, and `app_recorder_action` are hidden from the AI model — **only you** clicking inside the side pane can arm control or change safety rules.
 
@@ -152,6 +153,9 @@ Authenticate API calls using the session cookie or the `X-Session-Token: <token>
 | `GET` | `/api/stream` | Live MJPEG video stream (`monitor_id`, `fps`, `quality`) |
 | `GET` | `/api/status` | Server status, Kill Switch, Monitor Lock, and current OS cursor position |
 | `POST` | `/api/mouse/move` | Move cursor to monitor-local physical pixels `(x, y)` |
+| `POST` | `/api/mouse/look` | Smooth relative 3D camera rotation `(dx, dy)` with optional simultaneous `hold_keys` + `use_scancode` |
+| `POST` | `/api/screen/watch-trigger` | Local 30 FPS zero-token reflex loop watching a region (`change`/`color_match`/`color_absent`) and firing actions |
+| `GET` / `POST` / `DELETE` | `/api/game-profiles` | Auto-detect and manage per-game profiles (keybinds, ScanCode flag, UI coords — includes Minecraft AZERTY) |
 | `POST` | `/api/mouse/click` | Click or press-and-hold (`left` / `right` / `middle`, `clicks=1..3`, `hold_ms=0..10000`) at `(x, y)` |
 | `POST` | `/api/mouse/drag` | Smooth drag-and-drop from `(start_x, start_y)` to `(end_x, end_y)` (`duration_ms`) |
 | `POST` | `/api/mouse/scroll` | Vertical/horizontal scroll (`delta_y`, `delta_x`, optional `(x, y)`) |

@@ -244,10 +244,13 @@ class WaitChangeResponse(BaseModel):
 
 
 class BatchStep(BaseModel):
-    type: Literal["move", "click", "drag", "scroll", "type", "hotkey", "wait"]
+    type: Literal["move", "click", "drag", "scroll", "type", "hotkey", "wait", "look"]
     monitor_id: int | None = Field(None, ge=1)
     x: int | None = Field(None, ge=0)
     y: int | None = Field(None, ge=0)
+    dx: int | None = Field(None, ge=-4000, le=4000)
+    dy: int | None = Field(None, ge=-4000, le=4000)
+    steps: int = Field(12, ge=1, le=80)
     start_x: int | None = Field(None, ge=0)
     start_y: int | None = Field(None, ge=0)
     end_x: int | None = Field(None, ge=0)
@@ -262,6 +265,8 @@ class BatchStep(BaseModel):
     interval_ms: int = Field(8, ge=0, le=200)
     press_enter: bool = False
     keys: list[str] | None = Field(None, max_length=6)
+    hold_keys: list[str] | None = Field(None, max_length=4, description="Optional keys held down simultaneously during click/look")
+    use_scancode: bool = False
     wait_ms: int = Field(150, ge=10, le=5000)
 
 
@@ -424,3 +429,53 @@ class FastObserveResponse(BaseModel):
     ocr_matches: list[OcrMatch] = Field(default_factory=list)
     ocr_language: str = ""
     errors: list[str] = Field(default_factory=list)
+
+
+class MouseLookRequest(BaseModel):
+    dx: int = Field(..., ge=-4000, le=4000, description="Relative horizontal mouse delta (+right, -left)")
+    dy: int = Field(..., ge=-4000, le=4000, description="Relative vertical mouse delta (+down, -up)")
+    steps: int = Field(12, ge=1, le=80)
+    duration_ms: int = Field(140, ge=10, le=2000)
+    hold_keys: list[str] | None = Field(None, max_length=4, description="Optional keys held during camera turn (e.g. ['z', 'shift'])")
+    use_scancode: bool = False
+    monitor_id: int = Field(1, ge=1)
+
+
+class WatchTriggerRequest(BaseModel):
+    monitor_id: int = Field(1, ge=1)
+    crop_x: int = Field(..., ge=0)
+    crop_y: int = Field(..., ge=0)
+    crop_w: int = Field(..., ge=16)
+    crop_h: int = Field(..., ge=16)
+    condition: Literal["change", "color_match", "color_absent"] = "change"
+    threshold: float = Field(4.0, ge=0.5, le=100.0, description="Pixel diff threshold (for 'change') or % matching pixels (for color_*)")
+    target_rgb: tuple[int, int, int] | None = Field(None, description="Target RGB tuple (0..255, 0..255, 0..255) for color_match / color_absent")
+    color_tolerance: int = Field(35, ge=5, le=150)
+    timeout_s: float = Field(10.0, ge=0.5, le=30.0)
+    poll_ms: int = Field(33, ge=20, le=500, description="Local polling interval in ms (33ms ≈ 30 FPS reflex)")
+    actions: list[BatchStep] = Field(..., min_length=1, max_length=10, description="Actions to fire immediately when condition triggers")
+
+
+class WatchTriggerResponse(BaseModel):
+    triggered: bool
+    elapsed_ms: int
+    metric: float
+    executed: int = 0
+    details: list[str] = Field(default_factory=list)
+
+
+class GameProfile(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    process_names: list[str] = Field(default_factory=list, max_length=10)
+    title_keywords: list[str] = Field(default_factory=list, max_length=10)
+    recommended_resolution: str = ""
+    use_scancode: bool = False
+    keybinds: dict[str, str] = Field(default_factory=dict)
+    ui_coords: dict[str, list[int]] = Field(default_factory=dict)
+    notes: str = Field("", max_length=600)
+    builtin: bool = False
+
+
+class GameProfilesResponse(BaseModel):
+    profiles: list[GameProfile] = Field(default_factory=list)
+    detected: GameProfile | None = None

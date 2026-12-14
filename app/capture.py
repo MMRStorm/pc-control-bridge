@@ -337,6 +337,29 @@ def compute_changed_bbox(
     return (x0, y0, max(32, rw), max(32, rh))
 
 
+def compute_color_match_percent(
+    img: Image.Image,
+    target_rgb: tuple[int, int, int],
+    *,
+    tolerance: int = 35,
+) -> float:
+    """Compute percentage (0..100) of pixels in `img` matching `target_rgb` within `tolerance`."""
+    thumb = img.convert("RGB")
+    if thumb.width > 64 or thumb.height > 64:
+        thumb = thumb.resize((min(64, thumb.width), min(64, thumb.height)), Image.Resampling.BILINEAR)
+    tr, tg, tb = int(target_rgb[0]), int(target_rgb[1]), int(target_rgb[2])
+    tol = max(1, int(tolerance))
+    raw = thumb.tobytes()
+    total = len(raw) // 3
+    if total == 0:
+        return 0.0
+    hits = 0
+    for i in range(0, len(raw), 3):
+        if abs(raw[i] - tr) <= tol and abs(raw[i + 1] - tg) <= tol and abs(raw[i + 2] - tb) <= tol:
+            hits += 1
+    return (hits * 100.0) / total
+
+
 TURBO_MAX_WIDTH = 768
 TURBO_QUALITY = 55
 
@@ -641,6 +664,108 @@ class ScreenCaptureService:
                 return (True, int((time.perf_counter() - t0) * 1000), round(last_score, 3))
 
         return (False, int((time.perf_counter() - t0) * 1000), round(last_score, 3))
+
+    def capture_motion_strip_bytes(
+        self,
+        monitor_id: int = 1,
+        *,
+        frames: int = 3,
+        interval_ms: int = 200,
+        quality: int = 60,
+        max_width: int = 1080,
+        grid: bool = False,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> tuple[bytes, str, MonitorInfo, list[int]]:
+        """Capture 2-4 frames spaced by interval_ms and stitch them side-by-side into 1 Motion Strip JPEG."""
+        n_frames = max(2, min(4, int(frames)))
+        step_s = max(0.05, min(1.0, interval_ms / 1000.0))
+        captured: list[tuple[Image.Image, int]] = []
+        mon: MonitorInfo | None = None
+        origin_x, origin_y = 0, 0
+        t0 = time.perf_counter()
+
+        for i in range(n_frames):
+            if i > 0:
+                time.sleep(step_s)
+            img, mon, (rx, ry, _rw, _rh) = self.capture_pil(monitor_id=monitor_id, region=region)
+            origin_x, origin_y = rx, ry
+            if grid:
+                img = _draw_coordinate_grid(img, origin_x=origin_x, origin_y=origin_y)
+            captured.append((img, int((time.perf_counter() - t0) * 1000)))
+
+        assert mon is not None
+        gap = 4
+        tile_w = max(160, (max_width - gap * (n_frames - 1)) // n_frames)
+        first = captured[0][0]
+        tile_h = max(90, int(first.height * (tile_w / first.width)))
+
+        strip_w = tile_w * n_frames + gap * (n_frames - 1)
+        strip = Image.new("RGB", (strip_w, tile_h), (15, 23, 42))
+        draw = ImageDraw.Draw(strip)
+        timestamps: list[int] = []
+
+        for idx, (frame_img, ts_ms) in enumerate(captured):
+            timestamps.append(ts_ms)
+            resized = frame_img.resize((tile_w, tile_h), Image.Resampling.BILINEAR)
+            x_off = idx * (tile_w + gap)
+            strip.paste(resized, (x_off, 0))
+            if idx > 0:
+                draw.rectangle([(x_off - gap, 0), (x_off - 1, tile_h)], fill=(56, 189, 248))
+            tag = f"F{idx + 1} (+{ts_ms}ms)"
+            draw.rectangle([(x_off + 4, 4), (x_off + 94, 20)], fill=(15, 23, 42))
+            draw.text((x_off + 8, 6), tag, fill=(56, 189, 248))
+
+        raw, content_type = self.encode_pil_bytes(strip, fmt="jpeg", quality=quality, grid=False, max_width=None)
+        return raw, content_type, mon, timestamps
+
+    def watch_region_condition(
+        self,
+        monitor_id: int,
+        region: tuple[int, int, int, int],
+        *,
+        condition: str = "change",
+        threshold: float = 4.0,
+        target_rgb: tuple[int, int, int] | None = None,
+        color_tolerance: int = 35,
+        timeout_s: float = 10.0,
+        poll_ms: int = 33,
+        abort_check: Any = None,
+    ) -> tuple[bool, int, float]:
+        """High-frequency (~30 FPS) local zero-token visual reflex watcher on a screen sub-region."""
+        if condition in ("color_match", "color_absent") and target_rgb is None:
+            raise ValueError(f"condition={condition!r} requires target_rgb=(r, g, b).")
+
+        baseline, _mon, _reg = self.capture_pil(monitor_id=monitor_id, region=region)
+        t0 = time.perf_counter()
+        deadline = t0 + max(0.2, min(30.0, float(timeout_s)))
+        sleep_s = max(0.015, min(0.5, poll_ms / 1000.0))
+        last_metric = 0.0
+
+        while True:
+            if abort_check is not None:
+                abort_check()
+
+            cur, _m, _r = self.capture_pil(monitor_id=monitor_id, region=region)
+            if condition == "change":
+                last_metric = compute_frame_diff_score(baseline, cur)
+                if last_metric >= threshold:
+                    return (True, int((time.perf_counter() - t0) * 1000), round(last_metric, 3))
+            elif condition == "color_match":
+                assert target_rgb is not None
+                last_metric = compute_color_match_percent(cur, target_rgb, tolerance=color_tolerance)
+                if last_metric >= threshold:
+                    return (True, int((time.perf_counter() - t0) * 1000), round(last_metric, 2))
+            elif condition == "color_absent":
+                assert target_rgb is not None
+                last_metric = compute_color_match_percent(cur, target_rgb, tolerance=color_tolerance)
+                if last_metric <= threshold:
+                    return (True, int((time.perf_counter() - t0) * 1000), round(last_metric, 2))
+            else:
+                raise ValueError(f"Unsupported watch condition: {condition!r}")
+
+            if time.perf_counter() >= deadline:
+                return (False, int((time.perf_counter() - t0) * 1000), round(last_metric, 3))
+            time.sleep(sleep_s)
 
     def _grab_single_jpeg(
         self,
