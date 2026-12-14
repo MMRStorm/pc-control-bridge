@@ -24,11 +24,13 @@ Use the `pc-control-bridge_pc_control_bridge` MCP server tools to inspect and sa
    - The bridge always starts in **Safe Mode (`PAUSED`)**. Only the human user can click **Resume Control** in the side pane (`app_resume_control` is app-only and intentionally inaccessible to the model).
    - If `paused` is `true`, stop and ask the user to click **Resume Control** in the PC Control Bridge side pane.
 
-3. **Zero-Image & Low-Token Perception First (5x–10x Cheaper!)**
-   - **Windows UI Automation**: Call `inspect_ui_tree(hwnd=..., query=...)` or `click_ui_element(name="...", hwnd=...)` to find and click native Windows controls directly without taking a screenshot!
-   - **Offline Windows OCR**: For games, launchers (Steam), or custom canvases where UIA is sparse, call `find_text_on_screen(monitor_id=<id>, query="...")` to locate exact monitor-local `(center_x, center_y)` click coordinates with zero image tokens!
-   - **Screenshots & Zoom Crops**: Call `take_screenshot(monitor_id=<id>, grid=True)` when full visual layout matters, or pass `region={"x": ..., "y": ..., "width": ..., "height": ...}` for a crisp zoomed crop.
-   - **Wait for Change**: Call `wait_for_screen_change(monitor_id=<id>, timeout_s=6)` after launching an app or clicking a slow button instead of polling multiple screenshots.
+3. **Turbo Mode & Zero-Image Perception First (3x–10x Faster!)**
+   - **Turbo Action + Capture (2x fewer LLM turns!)**: Pass `return_screenshot=True, turbo=True` directly to `batch_actions`, `mouse_click`, `keyboard_hotkey`, or `click_ui_element` so the server smart-settles (~180ms) and returns the updated low-latency 768px/q55 gridded frame in the **same call**!
+   - **Parallel Zero-Image Observe**: Call `fast_observe(monitor_id=<id>, query=...)` to run Windows UI Automation + offline WinRT OCR concurrently on 2 local threads (~180ms, zero image tokens!).
+   - **Dual-Agent Turbo Pilot (`Flash` subagent)**: For multi-step desktop/game UI loops, delegate the rapid eye-hand execution to the bundled **`pc-turbo-pilot`** subagent using `invoke_subagent(TypeName="pc-turbo-pilot", Model="flash", ...)` while you plan or work in parallel.
+   - **Windows UI Automation & OCR**: Call `inspect_ui_tree` / `click_ui_element` or `find_text_on_screen` directly when targeting a single known element or phrase.
+   - **Screenshots & Zoom Crops**: Call `take_screenshot(monitor_id=<id>, grid=True, turbo=True)` for fast visual inspection, or pass `region={"x": ..., "y": ..., "width": ..., "height": ...}` for a crisp zoomed crop.
+   - **Wait for Change**: Call `wait_for_screen_change(monitor_id=<id>, timeout_s=6)` after launching a slow app instead of polling multiple screenshots.
 
 4. **Window Management, Browser Workspace, App Launching, Macros & Batches**
    - **Dedicated Browser Window**: When using a browser on the PC, always open a **new dedicated browser window** on the target/virtual monitor and work exclusively inside it using tabs (`Ctrl+T`) so the user's personal browser windows stay untouched.

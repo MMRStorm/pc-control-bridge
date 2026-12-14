@@ -80,7 +80,7 @@ Open the printed `Open UI` URL in your browser (or Antigravity's browser). The t
 Want **zero browser overhead** and direct native control inside **Google Antigravity**? PC Control Bridge ships as a full **Antigravity Plugin** with:
 
 - **Native MCP Tools (v1.0.0)**:
-  - **5x–10x Token Savers**: Windows UI Automation (`inspect_ui_tree`, `click_ui_element`), **offline native Windows 10/11 OCR** (`find_text_on_screen`), zoomed crop screenshots (`take_screenshot(..., region=...)`), `wait_for_screen_change`, atomic `batch_actions`, and zero-token saved **Macros** (`list_macros`, `run_macro`).
+  - **3x–10x Turbo & Token Savers**: **⚡ Turbo Mode** (`768px / q=55` low-latency captures + optional **Auto Diff-Crop**), fused **`return_screenshot=True`** with smart-settle on `batch_actions`/`mouse_click`/`keyboard_hotkey`/`click_ui_element` (cuts LLM round-trips in half!), parallel **`fast_observe`** (Windows UIA + offline WinRT OCR in 2 concurrent local threads), bundled **`pc-turbo-pilot` (`flash`) subagent**, zoomed crop screenshots, and saved zero-token **Macros**.
   - **Display & Window Control**: `list_monitors`, `list_windows`, `focus_window`, `move_window_to_monitor`, and `launch_app_on_monitor` (launches apps / `https://` / `steam://` URLs straight onto your Virtual Display).
   - **Precision Input & Safety**: `mouse_move/click/drag/scroll`, `keyboard_type` (Unicode/AZERTY), `keyboard_hotkey` (with `hold_ms`), opt-in `clipboard_get`/`clipboard_set`, `safety_status`, and `safety_pause`.
 - **Interactive Side-Pane MCP App**: live monitor preview, coordinate grid, mini Virtual Display Control, Quick App Launcher + Window mover, Macro Recorder, **Monitor Lock**, **Privacy Shield** (blocks password managers from AI capture/input), **Click-Through Visual Overlay** (monitor border + click ripples), live action log with **Markdown/JSON audit export**, and your prominent **Kill Switch** button.
@@ -161,6 +161,8 @@ Authenticate API calls using the session cookie or the `X-Session-Token: <token>
 | `GET` | `/api/ui/tree` | Inspect Windows UI Automation tree of a window (5x–10x fewer tokens than screenshots) |
 | `POST` | `/api/ui/click` | Locate a Windows UI element by name/AutomationId and click its exact center |
 | `POST` | `/api/ocr` | Offline native Windows 10/11 OCR (`Windows.Media.Ocr`) returning exact click coordinates |
+| `POST` | `/api/observe/fast` | Parallel local UIA + WinRT OCR (~180ms, zero image tokens) |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/rules` | Manage customizable Agent Rules (check/uncheck, edit, add, delete, reset; synced to `AGENTS.md`) |
 | `POST` | `/api/apps/launch` | Safely launch an app or `https://`/`steam://` URI and move its window to a target monitor |
 | `GET` / `POST` | `/api/macros` | List or save reusable zero-token action macros (plus `/api/macros/{name}/run` & recorder endpoints) |
 | `GET` | `/api/windows` | List visible top-level Windows apps (`hwnd`, `title`, `process_name`, `monitor_id`) |

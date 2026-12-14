@@ -12,7 +12,7 @@ import time
 from typing import AsyncGenerator
 
 import mss
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from app.models import MonitorInfo
 from app.vdd import is_virtual_display_name
@@ -282,6 +282,65 @@ def compute_frame_diff_score(img_a: Image.Image, img_b: Image.Image) -> float:
     return total / len(a)
 
 
+def compute_changed_bbox(
+    img_before: Image.Image,
+    img_after: Image.Image,
+    *,
+    pixel_threshold: int = 18,
+    pad: int = 48,
+    min_size: int = 180,
+    max_area_ratio: float = 0.65,
+) -> tuple[int, int, int, int] | None:
+    """Return a padded (x, y, w, h) bounding box of the visually changed region, or None for full frame.
+
+    Uses Pillow C-level ImageChops.difference on a downscaled grayscale proxy (~3ms) and maps back
+    to native monitor pixels. Returns None if nothing changed or if >65% of the screen changed.
+    """
+    if img_before.size != img_after.size:
+        return None
+    full_w, full_h = img_after.size
+    if full_w < 64 or full_h < 64:
+        return None
+
+    proxy_w = min(320, full_w)
+    proxy_h = max(1, int(full_h * (proxy_w / full_w)))
+    a = img_before.convert("L").resize((proxy_w, proxy_h), Image.Resampling.BILINEAR)
+    b = img_after.convert("L").resize((proxy_w, proxy_h), Image.Resampling.BILINEAR)
+    diff = ImageChops.difference(a, b)
+    mask = diff.point(lambda p: 255 if p >= pixel_threshold else 0)
+    bbox = mask.getbbox()
+    if bbox is None:
+        return None
+
+    sx = full_w / proxy_w
+    sy = full_h / proxy_h
+    x0 = max(0, int(bbox[0] * sx) - pad)
+    y0 = max(0, int(bbox[1] * sy) - pad)
+    x1 = min(full_w, int(bbox[2] * sx) + pad)
+    y1 = min(full_h, int(bbox[3] * sy) + pad)
+
+    rw = x1 - x0
+    rh = y1 - y0
+    if rw < min_size:
+        extra = (min_size - rw) // 2
+        x0 = max(0, x0 - extra)
+        x1 = min(full_w, x0 + min_size)
+        rw = x1 - x0
+    if rh < min_size:
+        extra = (min_size - rh) // 2
+        y0 = max(0, y0 - extra)
+        y1 = min(full_h, y0 + min_size)
+        rh = y1 - y0
+
+    if (rw * rh) / float(full_w * full_h) > max_area_ratio:
+        return None
+    return (x0, y0, max(32, rw), max(32, rh))
+
+
+TURBO_MAX_WIDTH = 768
+TURBO_QUALITY = 55
+
+
 class ScreenCaptureService:
     """Thread-safe multi-monitor capture service built on mss + Pillow."""
 
@@ -416,6 +475,34 @@ class ScreenCaptureService:
             ) from exc
         return img, mon, (rx, ry, rw, rh)
 
+    def encode_pil_bytes(
+        self,
+        img: Image.Image,
+        *,
+        fmt: str = "jpeg",
+        quality: int = 80,
+        grid: bool = False,
+        origin_x: int = 0,
+        origin_y: int = 0,
+        max_width: int | None = None,
+    ) -> tuple[bytes, str]:
+        """Encode a PIL RGB image to JPEG/PNG with optional true-coordinate grid and downscaling."""
+        out = img
+        if grid:
+            out = _draw_coordinate_grid(out, origin_x=origin_x, origin_y=origin_y)
+        if max_width and out.width > max_width:
+            ratio = max_width / out.width
+            out = out.resize((max_width, max(1, int(out.height * ratio))), Image.Resampling.BILINEAR)
+
+        buf = io.BytesIO()
+        fmt_lower = fmt.lower()
+        if fmt_lower == "png":
+            out.save(buf, format="PNG", optimize=False)
+            return buf.getvalue(), "image/png"
+        clamped_q = max(25, min(95, quality))
+        out.save(buf, format="JPEG", quality=clamped_q, subsampling=0 if clamped_q >= 85 else 2)
+        return buf.getvalue(), "image/jpeg"
+
     def capture_bytes(
         self,
         monitor_id: int = 1,
@@ -427,25 +514,108 @@ class ScreenCaptureService:
     ) -> tuple[bytes, str, MonitorInfo]:
         """Capture a single monitor frame (or zoomed sub-region) encoded as JPEG or PNG."""
         img, mon, (rx, ry, _rw, _rh) = self.capture_pil(monitor_id=monitor_id, region=region)
+        raw, content_type = self.encode_pil_bytes(
+            img,
+            fmt=fmt,
+            quality=quality,
+            grid=grid,
+            origin_x=rx,
+            origin_y=ry,
+            max_width=max_width,
+        )
+        return raw, content_type, mon
 
-        if grid:
-            img = _draw_coordinate_grid(img, origin_x=rx, origin_y=ry)
+    def capture_after_action(
+        self,
+        monitor_id: int = 1,
+        *,
+        before_img: Image.Image | None = None,
+        settle_ms: int = 200,
+        max_wait_ms: int = 900,
+        poll_interval_ms: int = 60,
+        diff_threshold: float = 1.5,
+        turbo: bool = False,
+        diff_crop: bool = False,
+        grid: bool = True,
+        quality: int = 80,
+        max_width: int | None = 1280,
+    ) -> tuple[bytes, str, MonitorInfo, dict[str, Any]]:
+        """Smart-settle capture right after an action (eliminates a full LLM round-trip!).
 
-        if max_width and img.width > max_width:
-            ratio = max_width / img.width
-            img = img.resize((max_width, max(1, int(img.height * ratio))), Image.Resampling.BILINEAR)
+        If `before_img` is given, polls rapidly until the screen changes (or `max_wait_ms` expires),
+        then optionally crops to the changed bounding box (`diff_crop=True`) and applies the
+        low-latency Turbo encoding preset (`768px`, `quality=55`) when `turbo=True`.
+        """
+        t0 = time.perf_counter()
+        changed = False
+        diff_score = 0.0
+        after_img: Image.Image | None = None
+        mon: MonitorInfo | None = None
 
-        buf = io.BytesIO()
-        fmt_lower = fmt.lower()
-        if fmt_lower == "png":
-            img.save(buf, format="PNG", optimize=False)
-            content_type = "image/png"
+        if before_img is not None:
+            deadline = t0 + max(0.08, min(3.0, max_wait_ms / 1000.0))
+            step_s = max(0.03, poll_interval_ms / 1000.0)
+            # Initial brief yield so Windows finishes painting immediate click feedback
+            time.sleep(min(step_s, max(0.04, settle_ms / 1000.0)))
+            while True:
+                after_img, mon, _ = self.capture_pil(monitor_id=monitor_id)
+                diff_score = compute_frame_diff_score(before_img, after_img)
+                if diff_score >= diff_threshold:
+                    changed = True
+                    # Tiny 60ms settle so half-drawn animations/menus complete
+                    time.sleep(0.06)
+                    after_img, mon, _ = self.capture_pil(monitor_id=monitor_id)
+                    break
+                if time.perf_counter() >= deadline:
+                    break
+                time.sleep(step_s)
         else:
-            clamped_q = max(25, min(95, quality))
-            img.save(buf, format="JPEG", quality=clamped_q, subsampling=0 if clamped_q >= 85 else 2)
-            content_type = "image/jpeg"
+            if settle_ms > 0:
+                time.sleep(min(2.0, settle_ms / 1000.0))
+            after_img, mon, _ = self.capture_pil(monitor_id=monitor_id)
 
-        return buf.getvalue(), content_type, mon
+        assert after_img is not None and mon is not None
+
+        crop_region: tuple[int, int, int, int] | None = None
+        origin_x, origin_y = 0, 0
+        img_to_encode = after_img
+        if diff_crop and before_img is not None and changed:
+            bbox = compute_changed_bbox(before_img, after_img)
+            if bbox is not None:
+                rx, ry, rw, rh = bbox
+                crop_region = bbox
+                origin_x, origin_y = rx, ry
+                img_to_encode = after_img.crop((rx, ry, rx + rw, ry + rh))
+
+        eff_quality = min(quality, TURBO_QUALITY) if turbo else quality
+        eff_max_width = min(max_width or TURBO_MAX_WIDTH, TURBO_MAX_WIDTH) if turbo else max_width
+        raw, content_type = self.encode_pil_bytes(
+            img_to_encode,
+            fmt="jpeg",
+            quality=eff_quality,
+            grid=grid,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            max_width=eff_max_width,
+        )
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        meta: dict[str, Any] = {
+            "monitor_id": mon.id,
+            "native_width": mon.width,
+            "native_height": mon.height,
+            "changed": changed,
+            "diff_score": round(diff_score, 3),
+            "elapsed_ms": elapsed_ms,
+            "turbo": turbo,
+            "diff_cropped": crop_region is not None,
+            "region": (
+                {"x": crop_region[0], "y": crop_region[1], "width": crop_region[2], "height": crop_region[3]}
+                if crop_region
+                else None
+            ),
+            "bytes": len(raw),
+        }
+        return raw, content_type, mon, meta
 
     def wait_for_screen_change(
         self,

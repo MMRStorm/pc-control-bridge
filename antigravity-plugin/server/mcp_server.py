@@ -41,6 +41,8 @@ from app import __version__
 from app.batch import execute_batch_steps
 from app.capture import (
     ScreenCaptureService,
+    TURBO_MAX_WIDTH,
+    TURBO_QUALITY,
     get_cursor_position,
     get_virtual_desktop_bounds,
     monitor_to_virtual,
@@ -51,7 +53,7 @@ from app.models import BatchStep, MacroSaveRequest
 from app.overlay import VisualOverlay
 from app.rules_store import RulesStore
 from app.safety import ControlPausedError, SafetyController
-from app.uia_ocr import inspect_ui_tree, ocr_image_bytes
+from app.uia_ocr import fast_observe, inspect_ui_tree, ocr_image_bytes
 from app.vdd import get_vdd_status, set_vdd_enabled, set_virtual_monitor_resolution
 from app.windows_win32 import (
     focus_window,
@@ -150,6 +152,7 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "grid": {"type": "boolean", "default": True},
                     "quality": {"type": "integer", "minimum": 25, "maximum": 95, "default": 80},
                     "max_width": {"type": "integer", "minimum": 320, "maximum": 3840, "default": 1280},
+                    "turbo": {"type": "boolean", "description": "Optional low-latency Turbo override (768px, q=55). Defaults to panel Turbo Mode toggle."},
                     "region": {
                         "type": "object",
                         "description": "Optional zoom crop in monitor-local physical pixels (saves tokens & increases clarity).",
@@ -196,6 +199,15 @@ def _build_tool_definitions() -> list[types.Tool]:
                 "required": ["steps"],
                 "properties": {
                     "monitor_id": {"type": "integer", "minimum": 1, "default": 1},
+                    "return_screenshot": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "TURBO: Wait briefly for visual settle and return the updated screenshot in the same call (cuts LLM turns in half!).",
+                    },
+                    "settle_ms": {"type": "integer", "minimum": 40, "maximum": 2000, "default": 200},
+                    "diff_crop": {"type": "boolean", "description": "Optional: crop post-action screenshot to changed region only (true monitor-local grid coords)."},
+                    "grid": {"type": "boolean", "default": True},
+                    "turbo": {"type": "boolean", "description": "Optional low-latency JPEG override (768px, q=55)."},
                     "steps": {
                         "type": "array",
                         "minItems": 1,
@@ -266,6 +278,28 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "control_type": {"type": "string", "maxLength": 40, "description": "Optional filter (e.g. Button, Edit, TabItem, MenuItem)."},
                     "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
                     "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+                    "return_screenshot": {"type": "boolean", "default": False, "description": "TURBO: Return post-click screenshot in the same call."},
+                    "settle_ms": {"type": "integer", "minimum": 40, "maximum": 2000, "default": 200},
+                    "diff_crop": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+            },
+        ),
+        types.Tool(
+            name="fast_observe",
+            title="Turbo Parallel UIA + Offline OCR Observer",
+            description=(
+                "TURBO ZERO-IMAGE PERCEPTION: Run Windows UI Automation + offline WinRT OCR concurrently "
+                "on 2 local threads (~180ms) and return compact JSON clickable coordinates without image tokens."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "monitor_id": {"type": "integer", "minimum": 1, "default": 1},
+                    "hwnd": {"type": "integer", "minimum": 1},
+                    "query": {"type": "string", "maxLength": 120},
+                    "max_elements": {"type": "integer", "minimum": 5, "maximum": 150, "default": 45},
+                    "max_matches": {"type": "integer", "minimum": 5, "maximum": 150, "default": 40},
                 },
                 "additionalProperties": False,
             },
@@ -418,6 +452,11 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
                     "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
                     "hold_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 15},
+                    "return_screenshot": {"type": "boolean", "default": False, "description": "TURBO: Smart-settle and return updated screenshot in the same call (2x faster)."},
+                    "settle_ms": {"type": "integer", "minimum": 40, "maximum": 2000, "default": 200},
+                    "diff_crop": {"type": "boolean"},
+                    "grid": {"type": "boolean", "default": True},
+                    "turbo": {"type": "boolean"},
                 },
                 "additionalProperties": False,
             },
@@ -493,6 +532,12 @@ def _build_tool_definitions() -> list[types.Tool]:
                         "maxItems": 6,
                     },
                     "hold_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 20},
+                    "monitor_id": {"type": "integer", "minimum": 1, "description": "Monitor ID used when return_screenshot=true."},
+                    "return_screenshot": {"type": "boolean", "default": False, "description": "TURBO: Smart-settle and return updated screenshot in the same call."},
+                    "settle_ms": {"type": "integer", "minimum": 40, "maximum": 2000, "default": 200},
+                    "diff_crop": {"type": "boolean"},
+                    "grid": {"type": "boolean", "default": True},
+                    "turbo": {"type": "boolean"},
                 },
                 "additionalProperties": False,
             },
@@ -571,6 +616,8 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "blocked_apps": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
                     "overlay_enabled": {"type": "boolean"},
                     "overlay_monitor_id": {"type": "integer", "minimum": 1},
+                    "turbo_mode": {"type": "boolean"},
+                    "turbo_diff_crop": {"type": "boolean"},
                     "hwnd": {"type": "integer", "minimum": 1},
                     "monitor_id": {"type": "integer", "minimum": 1},
                     "maximize": {"type": "boolean"},
@@ -734,6 +781,80 @@ class PCControlBridgeMCP:
             isError=True,
         )
 
+    def _safe_grab_before_pil(self, monitor_id: int) -> Any:
+        try:
+            img, _mon, _reg = self.capture.capture_pil(monitor_id=monitor_id)
+            return img
+        except Exception:
+            return None
+
+    async def _attach_post_action_screenshot(
+        self,
+        text: str,
+        structured: dict[str, Any],
+        *,
+        monitor_id: int,
+        args: dict[str, Any],
+        before_img: Any = None,
+    ) -> types.CallToolResult:
+        if not bool(args.get("return_screenshot", False)):
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=text)],
+                structuredContent=structured,
+                isError=False,
+            )
+
+        st = self.safety.get_status()
+        use_turbo = st.turbo_mode if args.get("turbo") is None else bool(args.get("turbo"))
+        use_diff_crop = st.turbo_diff_crop if args.get("diff_crop") is None else bool(args.get("diff_crop"))
+        settle_ms = int(args.get("settle_ms", 200))
+        grid = bool(args.get("grid", True))
+
+        def _capture_post() -> tuple[bytes, str, Any, dict[str, Any]]:
+            self._check_privacy_shield_monitor(monitor_id, "screenshot")
+            return self.capture.capture_after_action(
+                monitor_id=monitor_id,
+                before_img=before_img,
+                settle_ms=settle_ms,
+                turbo=use_turbo,
+                diff_crop=use_diff_crop,
+                grid=grid,
+            )
+
+        try:
+            raw_bytes, mime_type, _mon, cap_meta = await asyncio.to_thread(_capture_post)
+        except ControlPausedError as exc:
+            structured["screenshot_blocked"] = str(exc)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=f"{text} [Post-action screenshot blocked: {exc}]")],
+                structuredContent=structured,
+                isError=False,
+            )
+        except Exception as exc:
+            structured["screenshot_error"] = str(exc)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=f"{text} [Post-action screenshot unavailable: {exc}]")],
+                structuredContent=structured,
+                isError=False,
+            )
+
+        b64 = base64.b64encode(raw_bytes).decode("ascii")
+        structured["screenshot"] = cap_meta
+        crop_note = f", diff-crop {cap_meta['region']}" if cap_meta.get("diff_cropped") else ""
+        turbo_note = " [TURBO]" if cap_meta.get("turbo") else ""
+        note = (
+            f"{text} | Post-action frame{turbo_note} ({cap_meta['elapsed_ms']}ms, "
+            f"changed={cap_meta['changed']}{crop_note})."
+        )
+        return types.CallToolResult(
+            content=[
+                types.ImageContent(type="image", data=b64, mimeType=mime_type),
+                types.TextContent(type="text", text=note),
+            ],
+            structuredContent=structured,
+            isError=False,
+        )
+
     async def handle_tool(self, name: str, args: dict[str, Any]) -> types.CallToolResult:
         if name == "open_pc_control_panel":
             mon_id = args.get("monitor_id")
@@ -769,8 +890,12 @@ class PCControlBridgeMCP:
         if name == "take_screenshot":
             monitor_id = int(args.get("monitor_id", self.selected_monitor_id))
             grid = bool(args.get("grid", True))
-            quality = int(args.get("quality", 80))
-            max_width = int(args.get("max_width", 1280))
+            st = self.safety.get_status()
+            use_turbo = st.turbo_mode if args.get("turbo") is None else bool(args.get("turbo"))
+            req_quality = int(args.get("quality", 80))
+            req_max_width = int(args.get("max_width", 1280))
+            quality = min(req_quality, TURBO_QUALITY) if use_turbo else req_quality
+            max_width = min(req_max_width, TURBO_MAX_WIDTH) if use_turbo else req_max_width
             region_arg = args.get("region")
             region: tuple[int, int, int, int] | None = None
             if isinstance(region_arg, dict):
@@ -815,6 +940,7 @@ class PCControlBridgeMCP:
                 "native_height": mon.height,
                 "scale_percent": mon.scale_percent,
                 "grid": grid,
+                "turbo": use_turbo,
                 "region": region_arg,
                 "capture_unavailable": unavailable,
             }
@@ -823,9 +949,10 @@ class PCControlBridgeMCP:
                 if region
                 else ""
             )
+            turbo_tag = " [TURBO 768px/q55]" if use_turbo else ""
             note = (
                 f"Captured Monitor #{mon.id} ({mon.name}, native {mon.width}x{mon.height}, "
-                f"{mon.scale_percent}% DPI, grid={'on' if grid else 'off'}){region_note}. "
+                f"{mon.scale_percent}% DPI, grid={'on' if grid else 'off'}){turbo_tag}{region_note}. "
                 f"Coordinates remain in true monitor-local pixels 0..{mon.width - 1} x 0..{mon.height - 1}."
             )
             if unavailable:
@@ -887,6 +1014,11 @@ class PCControlBridgeMCP:
 
         if name == "batch_actions":
             default_mon = int(args.get("monitor_id", self.selected_monitor_id))
+            before_img = (
+                await asyncio.to_thread(self._safe_grab_before_pil, default_mon)
+                if bool(args.get("return_screenshot", False))
+                else None
+            )
             try:
                 parsed_steps = [BatchStep.model_validate(s) for s in args["steps"]]
                 executed_details = await asyncio.to_thread(
@@ -904,10 +1036,12 @@ class PCControlBridgeMCP:
             except (KeyError, ValueError) as exc:
                 return self._error_result(str(exc))
 
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text=f"Executed {len(executed_details)} batch step(s): " + " -> ".join(executed_details))],
-                structuredContent={"ok": True, "executed": len(executed_details), "details": executed_details},
-                isError=False,
+            return await self._attach_post_action_screenshot(
+                f"Executed {len(executed_details)} batch step(s): " + " -> ".join(executed_details),
+                {"ok": True, "executed": len(executed_details), "details": executed_details},
+                monitor_id=default_mon,
+                args=args,
+                before_img=before_img,
             )
 
         if name == "inspect_ui_tree":
@@ -992,12 +1126,49 @@ class PCControlBridgeMCP:
                     self.safety.record_log(category="mouse", action="ui_click", details=details, monitor_id=el.monitor_id)
 
             try:
+                before_img = (
+                    await asyncio.to_thread(self._safe_grab_before_pil, int(el.monitor_id))
+                    if bool(args.get("return_screenshot", False))
+                    else None
+                )
                 await asyncio.to_thread(_exec_ui_click)
             except (ControlPausedError, InputAbortedError) as exc:
                 return self._error_result(f"PAUSED: {exc}")
+            return await self._attach_post_action_screenshot(
+                details,
+                {"ok": True, "element": el.model_dump(), "details": details},
+                monitor_id=int(el.monitor_id),
+                args=args,
+                before_img=before_img,
+            )
+
+        if name == "fast_observe":
+            monitor_id = int(args.get("monitor_id", self.selected_monitor_id))
+            hwnd = int(args["hwnd"]) if args.get("hwnd") else None
+            query = args.get("query")
+            max_elements = int(args.get("max_elements", 45))
+            max_matches = int(args.get("max_matches", 40))
+            try:
+                await asyncio.to_thread(self._check_privacy_shield_monitor, monitor_id, "fast_observe")
+                monitors = await asyncio.to_thread(self.capture.list_monitors)
+                obs = await asyncio.to_thread(
+                    fast_observe,
+                    monitors,
+                    self.capture,
+                    monitor_id=monitor_id,
+                    hwnd=hwnd,
+                    query=query,
+                    max_elements=max_elements,
+                    max_matches=max_matches,
+                )
+            except ControlPausedError as exc:
+                return self._error_result(f"PRIVACY SHIELD: {exc}")
+            except (KeyError, ValueError, RuntimeError) as exc:
+                return self._error_result(str(exc))
+            data = obs.model_dump()
             return types.CallToolResult(
-                content=[types.TextContent(type="text", text=details)],
-                structuredContent={"ok": True, "element": el.model_dump(), "details": details},
+                content=[types.TextContent(type="text", text=json.dumps(data, indent=2))],
+                structuredContent=data,
                 isError=False,
             )
 
@@ -1259,14 +1430,21 @@ class PCControlBridgeMCP:
                     )
                     self.safety.record_log(category="mouse", action="click", details=details, monitor_id=monitor_id)
 
+            before_img = (
+                await asyncio.to_thread(self._safe_grab_before_pil, monitor_id)
+                if bool(args.get("return_screenshot", False))
+                else None
+            )
             try:
                 await asyncio.to_thread(_exec)
             except (ControlPausedError, InputAbortedError) as exc:
                 return self._error_result(f"PAUSED: {exc}")
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text=details)],
-                structuredContent={"ok": True, "action": "click", "details": details, "monitor_id": monitor_id},
-                isError=False,
+            return await self._attach_post_action_screenshot(
+                details,
+                {"ok": True, "action": "click", "details": details, "monitor_id": monitor_id},
+                monitor_id=monitor_id,
+                args=args,
+                before_img=before_img,
             )
 
         if name == "mouse_drag":
@@ -1422,6 +1600,12 @@ class PCControlBridgeMCP:
                     self.macros.record_step(BatchStep(type="hotkey", keys=list(keys), hold_ms=hold_ms))
                     self.safety.record_log(category="keyboard", action="hotkey", details=details)
 
+            hk_mon = int(args.get("monitor_id", self.selected_monitor_id))
+            before_img = (
+                await asyncio.to_thread(self._safe_grab_before_pil, hk_mon)
+                if bool(args.get("return_screenshot", False))
+                else None
+            )
             try:
                 await asyncio.to_thread(_exec)
             except (ControlPausedError, InputAbortedError) as exc:
@@ -1429,10 +1613,12 @@ class PCControlBridgeMCP:
             except ValueError as exc:
                 self.safety.record_log(category="keyboard", action="hotkey", details=f"Invalid hotkey: {exc}", status="error")
                 return self._error_result(str(exc))
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text=details)],
-                structuredContent={"ok": True, "action": "hotkey", "details": details},
-                isError=False,
+            return await self._attach_post_action_screenshot(
+                details,
+                {"ok": True, "action": "hotkey", "details": details},
+                monitor_id=hk_mon,
+                args=args,
+                before_img=before_img,
             )
 
         if name == "safety_status":
@@ -1542,6 +1728,8 @@ class PCControlBridgeMCP:
                 privacy_shield_enabled=args.get("privacy_shield_enabled"),
                 blocked_apps=args.get("blocked_apps"),
                 overlay_enabled=args.get("overlay_enabled"),
+                turbo_mode=args.get("turbo_mode"),
+                turbo_diff_crop=args.get("turbo_diff_crop"),
             ).model_dump()
             self._sync_overlay(args.get("overlay_monitor_id"))
             return types.CallToolResult(

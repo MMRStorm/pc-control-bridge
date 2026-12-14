@@ -8,14 +8,16 @@ process environment variables (never interpolated into PowerShell scripts).
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 
-from app.models import MonitorInfo, OcrMatch, OcrResponse, UiElementInfo, UiTreeResponse
+from app.models import FastObserveResponse, MonitorInfo, OcrMatch, OcrResponse, UiElementInfo, UiTreeResponse
 
 _UIA_PS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
@@ -454,4 +456,72 @@ def ocr_image_bytes(
         query=query or "",
         full_text=full_text[:4000],
         matches=matches,
+    )
+
+
+def fast_observe(
+    monitors: list[MonitorInfo],
+    capture_service: Any,
+    *,
+    monitor_id: int = 1,
+    hwnd: int | None = None,
+    query: str | None = None,
+    max_elements: int = 45,
+    max_matches: int = 40,
+) -> FastObserveResponse:
+    """Run Windows UI Automation + offline WinRT OCR concurrently in 2 local threads (~180-250ms).
+
+    Returns pure compact JSON coordinates (zero image tokens) for ultra-fast Turbo navigation.
+    """
+    t0 = time.perf_counter()
+    errors: list[str] = []
+
+    def _run_uia() -> UiTreeResponse:
+        return inspect_ui_tree(
+            monitors,
+            hwnd=hwnd,
+            query=query,
+            max_depth=5,
+            max_elements=max_elements,
+            interactive_only=True,
+        )
+
+    def _run_ocr() -> OcrResponse:
+        raw, _ctype, _mon = capture_service.capture_bytes(
+            monitor_id=monitor_id,
+            fmt="png",
+            grid=False,
+            max_width=None,
+        )
+        return ocr_image_bytes(
+            raw,
+            monitor_id=monitor_id,
+            query=query,
+            max_matches=max_matches,
+        )
+
+    ui_tree: UiTreeResponse | None = None
+    ocr_res: OcrResponse | None = None
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pcb-fast-obs") as pool:
+        fut_uia = pool.submit(_run_uia)
+        fut_ocr = pool.submit(_run_ocr)
+        try:
+            ui_tree = fut_uia.result(timeout=15.0)
+        except Exception as exc:
+            errors.append(f"uia: {exc}")
+        try:
+            ocr_res = fut_ocr.result(timeout=15.0)
+        except Exception as exc:
+            errors.append(f"ocr: {exc}")
+
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    return FastObserveResponse(
+        monitor_id=monitor_id,
+        elapsed_ms=elapsed_ms,
+        window_hwnd=ui_tree.window_hwnd if ui_tree else 0,
+        window_title=ui_tree.window_title if ui_tree else "",
+        ui_elements=ui_tree.elements if ui_tree else [],
+        ocr_matches=ocr_res.matches if ocr_res else [],
+        ocr_language=ocr_res.language if ocr_res else "",
+        errors=errors,
     )

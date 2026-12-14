@@ -15,6 +15,7 @@
           <span id="live-dot" class="dot"></span>
           <h1>PC Control Bridge</h1>
           <span id="vdd-pill" class="pill pill-muted">VDD: …</span>
+          <span id="turbo-pill" class="pill pill-warn hidden">⚡ TURBO</span>
         </div>
         <button id="kill-switch-btn" type="button" class="ks-btn is-paused" aria-pressed="true">
           <span class="ks-dot"></span>
@@ -182,8 +183,17 @@
       </details>
 
       <details class="card">
-        <summary>Safety, Monitor Lock, Privacy Shield &amp; Overlay</summary>
+        <summary>Safety, Turbo Mode, Monitor Lock &amp; Privacy Shield</summary>
         <div class="card-body">
+          <label class="switch-row">
+            <span>⚡ Turbo Mode (low-latency 768px / q=55 captures)</span>
+            <input id="toggle-turbo" type="checkbox" />
+          </label>
+          <label class="switch-row">
+            <span>Auto Diff-Crop on post-action screenshots</span>
+            <input id="toggle-turbo-diff" type="checkbox" />
+          </label>
+          <div class="divider"></div>
           <label class="switch-row">
             <span>Lock agent to selected monitor only <code id="lock-badge" class="pill pill-muted">Off</code></span>
             <input id="toggle-monitor-lock" type="checkbox" />

@@ -94,6 +94,7 @@
     toggleFailsafe: document.getElementById("toggle-failsafe"),
     toggleCornerFailsafe: document.getElementById("toggle-corner-failsafe"),
     toggleMonitorLock: document.getElementById("toggle-monitor-lock"),
+    toggleTurbo: document.getElementById("toggle-turbo"),
     toggleOverlay: document.getElementById("toggle-overlay"),
     togglePrivacyShield: document.getElementById("toggle-privacy-shield"),
     toggleClipboard: document.getElementById("toggle-clipboard"),
@@ -196,6 +197,7 @@
     els.toggleCornerFailsafe.checked = Boolean(safety.corner_failsafe_enabled);
     els.toggleClipboard.checked = Boolean(safety.clipboard_enabled);
     if (els.toggleOverlay) els.toggleOverlay.checked = Boolean(safety.overlay_enabled);
+    if (els.toggleTurbo) els.toggleTurbo.checked = Boolean(safety.turbo_mode);
     if (els.togglePrivacyShield) els.togglePrivacyShield.checked = safety.privacy_shield_enabled !== false;
     const lockedId = safety.locked_monitor_id ?? null;
     els.toggleMonitorLock.checked = lockedId !== null;
@@ -951,6 +953,14 @@
       api("/api/safety/config", {
         method: "POST",
         body: JSON.stringify({ overlay_enabled: els.toggleOverlay.checked }),
+      }).catch(() => {});
+    });
+  }
+  if (els.toggleTurbo) {
+    els.toggleTurbo.addEventListener("change", () => {
+      api("/api/safety/config", {
+        method: "POST",
+        body: JSON.stringify({ turbo_mode: els.toggleTurbo.checked }),
       }).catch(() => {});
     });
   }

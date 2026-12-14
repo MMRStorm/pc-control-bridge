@@ -108,6 +108,8 @@ class SafetyStatus(BaseModel):
     privacy_shield_enabled: bool = True
     blocked_apps: list[str] = Field(default_factory=list)
     overlay_enabled: bool = False
+    turbo_mode: bool = False
+    turbo_diff_crop: bool = False
     hotkeys_registered: list[str]
 
 
@@ -126,6 +128,8 @@ class SafetyConfigRequest(BaseModel):
         description="Case-insensitive substrings of process names or window titles protected from AI input and capture.",
     )
     overlay_enabled: bool | None = None
+    turbo_mode: bool | None = None
+    turbo_diff_crop: bool | None = None
 
 
 class ActionLogEntry(BaseModel):
@@ -401,3 +405,22 @@ class AgentRuleUpdateRequest(BaseModel):
 class AgentRulesResponse(BaseModel):
     rules: list[AgentRule] = Field(default_factory=list)
     agents_md_synced: bool = False
+
+
+class FastObserveRequest(BaseModel):
+    monitor_id: int = Field(1, ge=1)
+    hwnd: int | None = Field(None, gt=0)
+    query: str | None = Field(None, max_length=120)
+    max_elements: int = Field(45, ge=5, le=150)
+    max_matches: int = Field(40, ge=5, le=150)
+
+
+class FastObserveResponse(BaseModel):
+    monitor_id: int
+    elapsed_ms: int
+    window_hwnd: int = 0
+    window_title: str = ""
+    ui_elements: list[UiElementInfo] = Field(default_factory=list)
+    ocr_matches: list[OcrMatch] = Field(default_factory=list)
+    ocr_language: str = ""
+    errors: list[str] = Field(default_factory=list)

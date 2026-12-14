@@ -27,6 +27,8 @@ interface SafetyStatus {
   privacy_shield_enabled?: boolean;
   blocked_apps?: string[];
   overlay_enabled?: boolean;
+  turbo_mode?: boolean;
+  turbo_diff_crop?: boolean;
   hotkeys_registered: string[];
 }
 
@@ -110,6 +112,8 @@ const state = {
     privacy_shield_enabled: true,
     blocked_apps: [] as string[],
     overlay_enabled: false,
+    turbo_mode: false,
+    turbo_diff_crop: false,
     hotkeys_registered: [] as string[],
   },
   macros: [] as MacroItem[],
@@ -134,6 +138,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const els = {
   liveDot: $<HTMLSpanElement>("live-dot"),
   vddPill: $<HTMLSpanElement>("vdd-pill"),
+  turboPill: $<HTMLSpanElement>("turbo-pill"),
   ksBtn: $<HTMLButtonElement>("kill-switch-btn"),
   ksTitle: $<HTMLElement>("ks-title"),
   ksSub: $<HTMLElement>("ks-sub"),
@@ -166,6 +171,8 @@ const els = {
   toggleFailsafe: $<HTMLInputElement>("toggle-failsafe"),
   toggleCorner: $<HTMLInputElement>("toggle-corner"),
   toggleMonitorLock: $<HTMLInputElement>("toggle-monitor-lock"),
+  toggleTurbo: $<HTMLInputElement>("toggle-turbo"),
+  toggleTurboDiff: $<HTMLInputElement>("toggle-turbo-diff"),
   toggleOverlay: $<HTMLInputElement>("toggle-overlay"),
   togglePrivacyShield: $<HTMLInputElement>("toggle-privacy-shield"),
   inBlockedApps: $<HTMLInputElement>("in-blocked-apps"),
@@ -241,6 +248,9 @@ function renderSafety(safety: SafetyStatus): void {
   els.toggleCorner.checked = Boolean(safety.corner_failsafe_enabled);
   els.toggleClipboard.checked = Boolean(safety.clipboard_enabled);
   els.toggleOverlay.checked = Boolean(safety.overlay_enabled);
+  els.toggleTurbo.checked = Boolean(safety.turbo_mode);
+  els.toggleTurboDiff.checked = Boolean(safety.turbo_diff_crop);
+  els.turboPill.classList.toggle("hidden", !safety.turbo_mode);
   els.togglePrivacyShield.checked = safety.privacy_shield_enabled !== false;
   if (document.activeElement !== els.inBlockedApps && Array.isArray(safety.blocked_apps)) {
     els.inBlockedApps.value = safety.blocked_apps.join(", ");
@@ -913,6 +923,28 @@ els.toggleMonitorLock.addEventListener("change", async () => {
   if (res?.safety) {
     renderSafety(res.safety);
     showToast(target > 0 ? `Agent locked to Monitor #${target} only` : "Monitor lock disabled");
+  }
+});
+
+els.toggleTurbo.addEventListener("change", async () => {
+  const res = await callTool("app_panel_action", {
+    action: "update_safety_config",
+    turbo_mode: els.toggleTurbo.checked,
+  });
+  if (res?.safety) {
+    renderSafety(res.safety);
+    showToast(els.toggleTurbo.checked ? "⚡ Turbo Mode ON (768px / q=55)" : "Turbo Mode OFF");
+  }
+});
+
+els.toggleTurboDiff.addEventListener("change", async () => {
+  const res = await callTool("app_panel_action", {
+    action: "update_safety_config",
+    turbo_diff_crop: els.toggleTurboDiff.checked,
+  });
+  if (res?.safety) {
+    renderSafety(res.safety);
+    showToast(els.toggleTurboDiff.checked ? "Auto Diff-Crop ON" : "Auto Diff-Crop OFF");
   }
 });
 

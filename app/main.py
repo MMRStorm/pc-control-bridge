@@ -19,6 +19,8 @@ from app import __version__
 from app.batch import execute_batch_steps
 from app.capture import (
     ScreenCaptureService,
+    TURBO_MAX_WIDTH,
+    TURBO_QUALITY,
     get_cursor_position,
     get_virtual_desktop_bounds,
     monitor_to_virtual,
@@ -37,6 +39,8 @@ from app.models import (
     BatchStep,
     ClipboardRequest,
     ClipboardResponse,
+    FastObserveRequest,
+    FastObserveResponse,
     KeyboardHotkeyRequest,
     KeyboardTypeRequest,
     LaunchAppRequest,
@@ -81,7 +85,7 @@ from app.security import (
     is_valid_localhost_host,
     is_valid_mutating_origin,
 )
-from app.uia_ocr import inspect_ui_tree, ocr_image_bytes
+from app.uia_ocr import fast_observe, inspect_ui_tree, ocr_image_bytes
 from app.vdd import get_vdd_status, set_vdd_enabled, set_virtual_monitor_resolution
 from app.windows_win32 import (
     focus_window,
@@ -445,6 +449,7 @@ def create_app(
         quality: int = Query(85, ge=25, le=95),
         grid: bool = Query(False, description="Overlay a coordinate grid for AI visual targeting"),
         max_width: int | None = Query(None, ge=320, le=7680),
+        turbo: bool | None = Query(None, description="Force low-latency Turbo preset (768px, q=55)"),
         crop_x: int | None = Query(None, ge=0, description="Optional zoom crop left X (monitor pixels)"),
         crop_y: int | None = Query(None, ge=0, description="Optional zoom crop top Y (monitor pixels)"),
         crop_w: int | None = Query(None, ge=32, description="Optional zoom crop width"),
@@ -457,12 +462,15 @@ def create_app(
                 raise HTTPException(status_code=422, detail="Provide all 4 crop_x, crop_y, crop_w, crop_h parameters.")
             region = (int(crop_x), int(crop_y), int(crop_w), int(crop_h))
 
+        use_turbo = safety.get_status().turbo_mode if turbo is None else turbo
+        eff_quality = min(quality, TURBO_QUALITY) if use_turbo else quality
+        eff_max_width = min(max_width or TURBO_MAX_WIDTH, TURBO_MAX_WIDTH) if use_turbo else max_width
         kwargs: dict[str, Any] = {
             "monitor_id": monitor_id,
             "fmt": "png" if format == "png" else "jpeg",
-            "quality": quality,
+            "quality": eff_quality,
             "grid": grid,
-            "max_width": max_width,
+            "max_width": eff_max_width,
         }
         if region is not None:
             kwargs["region"] = region
@@ -828,6 +836,8 @@ def create_app(
             privacy_shield_enabled=req.privacy_shield_enabled,
             blocked_apps=req.blocked_apps,
             overlay_enabled=req.overlay_enabled,
+            turbo_mode=req.turbo_mode,
+            turbo_diff_crop=req.turbo_diff_crop,
         )
         _sync_overlay()
         return st
@@ -967,6 +977,29 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+    @app.post("/api/observe/fast", response_model=FastObserveResponse, tags=["Automation"], dependencies=[Depends(require_auth)])
+    async def run_fast_observe(req: FastObserveRequest):
+        """Run Windows UI Automation + offline WinRT OCR in parallel (~180ms, zero image tokens)."""
+        try:
+            await asyncio.to_thread(_check_privacy_shield_monitor, req.monitor_id, "fast_observe")
+            monitors = await asyncio.to_thread(capture.list_monitors)
+            return await asyncio.to_thread(
+                fast_observe,
+                monitors,
+                capture,
+                monitor_id=req.monitor_id,
+                hwnd=req.hwnd,
+                query=req.query,
+                max_elements=req.max_elements,
+                max_matches=req.max_matches,
+            )
+        except ControlPausedError as exc:
+            raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 

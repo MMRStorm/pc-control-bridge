@@ -64,10 +64,13 @@ $rawMcpCfg = Get-Content -Path (Join-Path $PluginSrc "mcp_config.json") -Raw -En
 $renderedMcpCfg = $rawMcpCfg.Replace('${PLUGIN_ROOT}', $resolvedRoot)
 Set-Content -Path (Join-Path $TargetDir "mcp_config.json") -Value $renderedMcpCfg -Encoding UTF8 -NoNewline
 
-foreach ($sub in @("assets", "rules", "skills", "server")) {
-    $dstSub = Join-Path $TargetDir $sub
-    if (Test-Path $dstSub) { Remove-Item -Path $dstSub -Recurse -Force }
-    Copy-Item -Path (Join-Path $PluginSrc $sub) -Destination $dstSub -Recurse -Force
+foreach ($sub in @("agents", "assets", "rules", "skills", "server")) {
+    $srcSub = Join-Path $PluginSrc $sub
+    if (Test-Path $srcSub) {
+        $dstSub = Join-Path $TargetDir $sub
+        if (Test-Path $dstSub) { Remove-Item -Path $dstSub -Recurse -Force }
+        Copy-Item -Path $srcSub -Destination $dstSub -Recurse -Force
+    }
 }
 
 # Copy bundled single-file MCP App HTML

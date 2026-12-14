@@ -73,6 +73,8 @@ class SafetyController:
         privacy_shield_enabled: bool = True,
         blocked_apps: list[str] | None = None,
         overlay_enabled: bool = False,
+        turbo_mode: bool = False,
+        turbo_diff_crop: bool = False,
         max_log_entries: int = 200,
         enable_background_watchers: bool = True,
         cursor_provider: Callable[[], tuple[int, int] | None] = get_cursor_position_checked,
@@ -91,6 +93,8 @@ class SafetyController:
             list(DEFAULT_BLOCKED_APPS) if blocked_apps is None else blocked_apps
         )
         self._overlay_enabled: bool = overlay_enabled
+        self._turbo_mode: bool = turbo_mode
+        self._turbo_diff_crop: bool = turbo_diff_crop
         self._enable_background_watchers: bool = enable_background_watchers
         self._cursor_provider = cursor_provider
 
@@ -175,6 +179,8 @@ class SafetyController:
                 privacy_shield_enabled=self._privacy_shield_enabled,
                 blocked_apps=list(self._blocked_apps),
                 overlay_enabled=self._overlay_enabled,
+                turbo_mode=self._turbo_mode,
+                turbo_diff_crop=self._turbo_diff_crop,
                 hotkeys_registered=list(self._hotkeys_registered),
             )
 
@@ -220,6 +226,8 @@ class SafetyController:
         privacy_shield_enabled: bool | None = None,
         blocked_apps: list[str] | None = None,
         overlay_enabled: bool | None = None,
+        turbo_mode: bool | None = None,
+        turbo_diff_crop: bool | None = None,
     ) -> SafetyStatus:
         with self._state_lock:
             if failsafe_enabled is not None:
@@ -236,6 +244,10 @@ class SafetyController:
                 self._blocked_apps = self._normalize_blocked_apps(blocked_apps)
             if overlay_enabled is not None:
                 self._overlay_enabled = overlay_enabled
+            if turbo_mode is not None:
+                self._turbo_mode = turbo_mode
+            if turbo_diff_crop is not None:
+                self._turbo_diff_crop = turbo_diff_crop
             status = self.get_status()
 
         lock_str = f"#{status.locked_monitor_id}" if status.locked_monitor_id else "off"
@@ -246,7 +258,7 @@ class SafetyController:
                 f"takeover={status.failsafe_enabled}, corner={status.corner_failsafe_enabled}, "
                 f"monitor_lock={lock_str}, clipboard={status.clipboard_enabled}, "
                 f"shield={status.privacy_shield_enabled}({len(status.blocked_apps)}), "
-                f"overlay={status.overlay_enabled}"
+                f"overlay={status.overlay_enabled}, turbo={status.turbo_mode}(diff_crop={status.turbo_diff_crop})"
             ),
             status="ok",
         )
