@@ -723,6 +723,7 @@ def _build_tool_definitions() -> list[types.Tool]:
                     "overlay_monitor_id": {"type": "integer", "minimum": 1},
                     "turbo_mode": {"type": "boolean"},
                     "turbo_diff_crop": {"type": "boolean"},
+                    "action_backend": {"type": "string", "enum": ["auto", "pc_control_bridge", "deskdive"]},
                     "hwnd": {"type": "integer", "minimum": 1},
                     "monitor_id": {"type": "integer", "minimum": 1},
                     "maximize": {"type": "boolean"},
@@ -2056,6 +2057,7 @@ class PCControlBridgeMCP:
                 overlay_enabled=args.get("overlay_enabled"),
                 turbo_mode=args.get("turbo_mode"),
                 turbo_diff_crop=args.get("turbo_diff_crop"),
+                action_backend=args.get("action_backend"),
             ).model_dump()
             self._sync_overlay(args.get("overlay_monitor_id"))
             return types.CallToolResult(

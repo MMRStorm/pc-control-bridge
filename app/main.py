@@ -884,6 +884,7 @@ def create_app(
             overlay_enabled=req.overlay_enabled,
             turbo_mode=req.turbo_mode,
             turbo_diff_crop=req.turbo_diff_crop,
+            action_backend=req.action_backend,
         )
         _sync_overlay()
         return st

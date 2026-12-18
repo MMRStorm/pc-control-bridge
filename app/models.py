@@ -98,6 +98,9 @@ class KeyboardHotkeyRequest(BaseModel):
     )
 
 
+ActionBackend = Literal["auto", "pc_control_bridge", "deskdive"]
+
+
 class SafetyStatus(BaseModel):
     paused: bool
     pause_reason: str
@@ -110,6 +113,7 @@ class SafetyStatus(BaseModel):
     overlay_enabled: bool = False
     turbo_mode: bool = False
     turbo_diff_crop: bool = False
+    action_backend: ActionBackend = "auto"
     hotkeys_registered: list[str]
 
 
@@ -130,6 +134,7 @@ class SafetyConfigRequest(BaseModel):
     overlay_enabled: bool | None = None
     turbo_mode: bool | None = None
     turbo_diff_crop: bool | None = None
+    action_backend: ActionBackend | None = None
 
 
 class ActionLogEntry(BaseModel):

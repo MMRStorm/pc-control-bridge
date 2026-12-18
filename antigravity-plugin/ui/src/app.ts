@@ -29,6 +29,7 @@ interface SafetyStatus {
   overlay_enabled?: boolean;
   turbo_mode?: boolean;
   turbo_diff_crop?: boolean;
+  action_backend?: "auto" | "pc_control_bridge" | "deskdive";
   hotkeys_registered: string[];
 }
 
@@ -114,6 +115,7 @@ const state = {
     overlay_enabled: false,
     turbo_mode: false,
     turbo_diff_crop: false,
+    action_backend: "auto" as "auto" | "pc_control_bridge" | "deskdive",
     hotkeys_registered: [] as string[],
   },
   macros: [] as MacroItem[],
@@ -173,6 +175,7 @@ const els = {
   toggleMonitorLock: $<HTMLInputElement>("toggle-monitor-lock"),
   toggleTurbo: $<HTMLInputElement>("toggle-turbo"),
   toggleTurboDiff: $<HTMLInputElement>("toggle-turbo-diff"),
+  selectActionBackend: $<HTMLSelectElement>("select-action-backend"),
   toggleOverlay: $<HTMLInputElement>("toggle-overlay"),
   togglePrivacyShield: $<HTMLInputElement>("toggle-privacy-shield"),
   inBlockedApps: $<HTMLInputElement>("in-blocked-apps"),
@@ -250,6 +253,7 @@ function renderSafety(safety: SafetyStatus): void {
   els.toggleOverlay.checked = Boolean(safety.overlay_enabled);
   els.toggleTurbo.checked = Boolean(safety.turbo_mode);
   els.toggleTurboDiff.checked = Boolean(safety.turbo_diff_crop);
+  els.selectActionBackend.value = safety.action_backend || "auto";
   els.turboPill.classList.toggle("hidden", !safety.turbo_mode);
   els.togglePrivacyShield.checked = safety.privacy_shield_enabled !== false;
   if (document.activeElement !== els.inBlockedApps && Array.isArray(safety.blocked_apps)) {
@@ -945,6 +949,23 @@ els.toggleTurboDiff.addEventListener("change", async () => {
   if (res?.safety) {
     renderSafety(res.safety);
     showToast(els.toggleTurboDiff.checked ? "Auto Diff-Crop ON" : "Auto Diff-Crop OFF");
+  }
+});
+
+els.selectActionBackend.addEventListener("change", async () => {
+  const backend = els.selectActionBackend.value;
+  const res = await callTool("app_panel_action", {
+    action: "update_safety_config",
+    action_backend: backend,
+  });
+  if (res?.safety) {
+    renderSafety(res.safety);
+    const labels: Record<string, string> = {
+      auto: "Backend: Auto (PCB + DeskDive overlay)",
+      pc_control_bridge: "Backend: PC Control Bridge only",
+      deskdive: "Backend: DeskDive preferred",
+    };
+    showToast(labels[backend] || `Backend: ${backend}`);
   }
 });
 

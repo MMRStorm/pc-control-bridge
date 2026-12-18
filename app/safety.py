@@ -75,6 +75,7 @@ class SafetyController:
         overlay_enabled: bool = False,
         turbo_mode: bool = False,
         turbo_diff_crop: bool = False,
+        action_backend: str = "auto",
         max_log_entries: int = 200,
         enable_background_watchers: bool = True,
         cursor_provider: Callable[[], tuple[int, int] | None] = get_cursor_position_checked,
@@ -95,6 +96,7 @@ class SafetyController:
         self._overlay_enabled: bool = overlay_enabled
         self._turbo_mode: bool = turbo_mode
         self._turbo_diff_crop: bool = turbo_diff_crop
+        self._action_backend: str = action_backend if action_backend in ("auto", "pc_control_bridge", "deskdive") else "auto"
         self._enable_background_watchers: bool = enable_background_watchers
         self._cursor_provider = cursor_provider
 
@@ -181,6 +183,7 @@ class SafetyController:
                 overlay_enabled=self._overlay_enabled,
                 turbo_mode=self._turbo_mode,
                 turbo_diff_crop=self._turbo_diff_crop,
+                action_backend=self._action_backend,
                 hotkeys_registered=list(self._hotkeys_registered),
             )
 
@@ -228,6 +231,7 @@ class SafetyController:
         overlay_enabled: bool | None = None,
         turbo_mode: bool | None = None,
         turbo_diff_crop: bool | None = None,
+        action_backend: str | None = None,
     ) -> SafetyStatus:
         with self._state_lock:
             if failsafe_enabled is not None:
@@ -248,6 +252,10 @@ class SafetyController:
                 self._turbo_mode = turbo_mode
             if turbo_diff_crop is not None:
                 self._turbo_diff_crop = turbo_diff_crop
+            if action_backend is not None:
+                if action_backend not in ("auto", "pc_control_bridge", "deskdive"):
+                    raise ValueError(f"Invalid action_backend: {action_backend!r}")
+                self._action_backend = action_backend
             status = self.get_status()
 
         lock_str = f"#{status.locked_monitor_id}" if status.locked_monitor_id else "off"
@@ -258,7 +266,8 @@ class SafetyController:
                 f"takeover={status.failsafe_enabled}, corner={status.corner_failsafe_enabled}, "
                 f"monitor_lock={lock_str}, clipboard={status.clipboard_enabled}, "
                 f"shield={status.privacy_shield_enabled}({len(status.blocked_apps)}), "
-                f"overlay={status.overlay_enabled}, turbo={status.turbo_mode}(diff_crop={status.turbo_diff_crop})"
+                f"overlay={status.overlay_enabled}, turbo={status.turbo_mode}(diff_crop={status.turbo_diff_crop}), "
+                f"backend={status.action_backend}"
             ),
             status="ok",
         )

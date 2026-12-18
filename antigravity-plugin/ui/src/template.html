@@ -193,6 +193,14 @@
             <span>Auto Diff-Crop on post-action screenshots</span>
             <input id="toggle-turbo-diff" type="checkbox" />
           </label>
+          <div class="field-row" style="margin-top:8px;">
+            <label for="select-action-backend">Action backend</label>
+            <select id="select-action-backend">
+              <option value="auto">Auto (PC Control Bridge + DeskDive overlay)</option>
+              <option value="pc_control_bridge">PC Control Bridge only (Win32 / Turbo / OCR)</option>
+              <option value="deskdive">DeskDive preferred (MCP / overlay_annotate)</option>
+            </select>
+          </div>
           <div class="divider"></div>
           <label class="switch-row">
             <span>Lock agent to selected monitor only <code id="lock-badge" class="pill pill-muted">Off</code></span>
